@@ -1,0 +1,409 @@
+# Road Trip Study Simulator — Build Plan
+
+Nov 13, 2026
+
+## Overview
+
+A browser-based study timer: you set a duration, sit in the driver's seat of a self-driving car, and ride through a stylized 3D city. The car arrives and parks exactly when the timer hits zero.
+
+**The core experience, in order:**
+
+1. Setup screen: pick a duration (e.g. 25, 50, 60, 90 min or custom), traffic, weather, time of day, route preference and radio station.
+2. Press Start: you're in the driver's seat, looking out the windshield. The car pulls out and drives on its own.
+3. The drive: calm, steady city driving. The dashboard GPS shows the route and the time left, which is the study timer.
+4. Arrival: in the last minute the car slows, signals, and pulls into a parking spot right as the timer ends.
+5. Trip complete: a summary (time studied, distance driven), then start another trip or take a break.
+
+**Design principles (use these to settle arguments):**
+
+- **Calm over exciting.** It runs in the background while you study. Nothing sudden, no near-misses, slow camera movement.
+- **The arrival is the product.** Arriving exactly on time is the feature competitors don't have. It must always work.
+- **Light on hardware.** It must run smoothly on a student laptop on battery with other tabs open.
+- **Stylized, not realistic.** Low-poly with good lighting. Cheaper to build, faster to run, better mood.
+
+**Goals for v1:**
+
+- A deployed website anyone can open and use, with no account.
+- Trips from 5 minutes to 3 hours that end within 2 seconds of the timer.
+- 60 fps on a mid-range laptop with integrated graphics; 30 fps in low-power mode on weaker machines.
+- Clean, well-tested code.
+
+## Scope
+
+The MVP is one city, one car and the timed trip, with enough atmosphere to feel good. Everything else waits until it's live and people are using it.
+
+| Feature | MVP | Later |
+| --- | --- | --- |
+| Timer with exact arrival and parking | Yes |  |
+| Driver's-seat camera with a simple interior | Yes | Chase cam, passenger window, top-down |
+| Dashboard GPS showing route and time left | Yes |  |
+| One procedurally laid-out city with a highway ring | Yes | More cities and styles |
+| Route preference: normal / avoid highways / highways only | Yes |  |
+| Traffic: off / light / heavy, with traffic lights | Yes | Pedestrians, buses |
+| Weather: clear / rain / fog | Yes | Snow, thunderstorms |
+| Time of day: morning / afternoon / sunset / night | Yes | Live day-night cycle during long trips |
+| Ambient sound: engine, rain, wipers, turn signal | Yes |  |
+| Built-in radio: 2-3 royalty-free stations | Yes | Spotify or YouTube linking |
+| Pause / resume / end trip early | Yes |  |
+| Trip history and totals saved in the browser | Yes | Accounts and cloud sync |
+| Low-power mode | Yes |  |
+| Pomodoro breaks as gas-station stops |  | Yes |
+| Trip log map, streaks, achievements |  | Yes |
+| Convoy mode with friends |  | Yes |
+| Premium content, payments |  | Yes |
+
+**Non-goals for the MVP:** manual driving, realistic physics, crashes, accounts or a backend, mobile-first design (it should load on a phone but desktop is the target), multiplayer, and photorealistic graphics.
+
+## Tech stack
+
+TypeScript, Vite and Three.js for the 3D world, with React only for the menus and overlays. It's all static files, so hosting is free.
+
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Language | TypeScript (strict mode) | Catches bugs early; expected on resumes |
+| Build tool | Vite | Fast dev server, simple config, good for static sites |
+| 3D engine | Three.js | Most popular web 3D library; huge number of examples and docs |
+| UI (menus, HUD overlay) | React | Industry-standard; keeps UI code separate from the 3D engine |
+| Shared state between UI and engine | Zustand | Tiny store both React and plain TS can read and write |
+| 3D assets | Kenney.nl low-poly city and car kits (CC0), loaded as .glb | Free, consistent style, no attribution needed |
+| Audio | Web Audio API (directly, or the small Howler.js library) | Looping ambience, pitch changes, mixing |
+| Tests | Vitest | Same config as Vite; fast |
+| Linting and formatting | ESLint + Prettier | Clean, consistent code |
+| Hosting | Cloudflare Pages, Vercel or Netlify (free tier) | Deploys automatically from GitHub |
+| Analytics | Cloudflare Web Analytics or similar privacy-friendly option | Count users without cookie banners |
+
+**Key rule: the engine doesn't depend on React.** The 3D simulation is plain TypeScript classes. React only renders menus and overlays and talks to the engine through the store. That keeps the simulation testable without a browser.
+
+**Why not React Three Fiber?** It's great, but it mixes React and 3D code together. Keeping them separate is easier to reason about while you learn Three.js.
+
+## Architecture
+
+The app splits into a pure simulation (no graphics), a renderer that draws the simulation, and a React UI on top. The simulation is driven by the clock, not by frames.
+
+**The layers:**
+
+1. **Simulation (`src/sim/`)**: city layout, road graph, route planning, pacing, traffic, traffic lights. Pure TypeScript with no Three.js and no DOM. Given a seed, settings and a time, it says where everything is. Fully unit-testable in Node.
+2. **Rendering (`src/render/`)**: Three.js scene, assets, camera, lighting, weather effects. Reads the simulation state each frame and draws it. Holds no game logic.
+3. **Audio (`src/audio/`)**: ambience, car sounds and the radio. Reads simulation state (speed, weather, turn signal).
+4. **UI (`src/ui/`)**: React components for setup, the overlay during a drive, and trip complete.
+5. **State and storage (`src/state/`)**: the Zustand store plus localStorage for settings and trip history.
+
+**Time-driven, not frame-driven.** The trip's progress is computed from the real clock (`performance.now()`), never by counting frames. Browsers slow or stop animation in background tabs, which students will do constantly. When the tab comes back, the car is simply where it should be by now and arrival still lands on time.
+
+**Determinism.** Everything random takes a seeded random number generator. The same seed and settings always give the same city and route. That makes bugs reproducible and tests reliable.
+
+**Suggested folder structure:**
+
+```
+road-trip-study/
+  CLAUDE.md               # instructions for Claude Code
+  docs/PLAN.md            # this plan, exported
+  public/
+    models/               # .glb assets (city tiles, cars, interior)
+    audio/                # ambience loops, radio tracks
+  src/
+    main.tsx              # entry point
+    sim/
+      rng.ts              # seeded random numbers
+      city/               # city layout generator (grid, tiles, blocks)
+      roads/              # road graph, lanes, intersections
+      routing/            # A*, route builder, route preferences
+      pacing/             # timer-to-distance pacing and arrival
+      vehicle/            # car motion along a path, turn signals
+      traffic/            # AI cars, car-following, traffic lights
+      trip.ts             # one trip: ties planner, pacing and vehicle together
+    render/
+      scene.ts            # renderer, scene, render loop
+      cityMesh.ts         # builds instanced meshes from the city layout
+      carInterior.ts      # dashboard, steering wheel, GPS screen
+      camera.ts           # driver camera, head sway, look-ahead
+      environment/        # sky, lights, time of day, fog, rain, windshield
+      gpsScreen.ts        # draws the GPS map onto the dashboard texture
+    audio/
+      mixer.ts
+      ambience.ts
+      radio.ts
+    ui/
+      SetupScreen.tsx
+      DriveOverlay.tsx
+      TripComplete.tsx
+    state/
+      store.ts
+      persistence.ts
+    debug/
+      topDownView.ts      # 2D map view of the graph and route for debugging
+  tests/                  # Vitest tests, mainly for sim/
+```
+
+## Core systems
+
+Eight systems make up the app. The route planner and pacing system is the heart of it and gets built and tested first.
+
+### 1. City layout and road network
+
+- **Grid city from a seed.** Start with a grid of blocks, for example 16 × 16 blocks of about 80 m each, which is roughly 1.3 km across. Randomly remove some road segments and merge some blocks so it doesn't look like a perfect grid. Assign districts (downtown with tall buildings in the middle, shops and apartments around it, houses and a park near the edge).
+- **Highway ring.** A divided highway loop around the city with 4–6 on-ramps and off-ramps. Higher speed limit (80 km/h vs 40–50 km/h in the city).
+- **Road graph.** Nodes are intersections and ramp points. Edges are road segments with: length in meters, speed limit, road type (local, arterial, highway), lane count, and lane centerlines as polylines.
+- **Turn paths.** At each intersection, precompute a smooth curve (a Bezier or arc) for each allowed movement: straight, left, right. Disallow U-turns.
+- **Parking spots.** Mark curbside spots along local streets and a few parking lots. These are possible destinations.
+- Rendering uses this same layout: road tiles, sidewalks, and buildings placed on blocks with instancing.
+
+### 2. Route planning and timer pacing (the heart)
+
+The goal: the car keeps driving for exactly the chosen duration and parks at 0:00, whatever the duration, traffic or interruptions.
+
+**Distance budget.** Target distance = cruise speed × duration, minus expected time at lights. Example: 60 min at an average 35 km/h is about 35 km. The city is only a few km wide, so the route has to wander and loop. That's fine; it feels like a scenic drive.
+
+**Lazy route building.** Don't plan the whole route up front. Keep a planned route about 2–3 minutes of driving ahead of the car, and extend it as the car goes:
+
+1. While plenty of time remains, extend the route with a **weighted random walk**: at each intersection, pick the next road, avoiding roads used recently, preferring interesting roads (waterfront, downtown) and respecting the route preference (avoid highways / highways only / normal).
+2. When the remaining time drops to a few minutes, **commit to the final leg**: pick a parking spot whose shortest-path distance (A\*) roughly matches the remaining distance, and plan the exact path there. If none fits, add a short loop first.
+3. The final leg ends in a parking maneuver: slow down, signal, pull to the curb or into a spot, stop.
+
+**Speed controller.** Every update, compute: required average speed = remaining route distance ÷ remaining time. Drive at that speed, clamped between about 70% and 115% of normal cruise, and also limited by speed limits, curves, traffic and red lights. Small delays get absorbed automatically by driving slightly faster later.
+
+**Re-planning.** If the car falls too far behind or ahead (for example in heavy traffic), adjust the final leg: pick a closer or farther parking spot, or add or remove a short loop. Final-leg changes must happen before the last \~60 seconds, so the arrival always looks smooth.
+
+**Arrival profile.** Over the last 30–60 seconds the speed follows a smooth slowdown curve that ends at zero speed, exactly at the spot, exactly at 0:00. Target: within ±2 seconds.
+
+**Pause.** Pausing freezes the trip clock and the car (it stays where it is; later it could pull over). Resuming continues from the same point. Ending early just stops and shows the trip summary.
+
+### 3. Vehicle motion and the driver's seat
+
+- **Path following.** The car's state is "distance along the current path". Position and direction come from sampling the path (lane lines plus turn curves). No physics engine.
+- **Speed limits from geometry.** Slow down before tight turns based on curvature, and ease speed changes so it never jerks.
+- **Turn signals.** Start blinking about 5 seconds before a turn; the sound and the dashboard arrow match.
+- **Interior.** A simple low-poly dashboard, steering wheel, mirrors and A-pillars, modeled in Blender or built from basic shapes. The steering wheel rotates with the path's curvature.
+- **Camera.** Fixed at head height in the driver's seat. Gentle head sway from acceleration and braking, a slight look into turns, and optional mouse-drag to look around (limited range, springs back).
+- **GPS screen.** A small canvas drawn to a texture on the dashboard: top-down roads, the route line, the car arrow, and big text for time remaining. This doubles as the study timer.
+
+### 4. Traffic and traffic lights
+
+- **Traffic lights** at major intersections with simple timed phases. The player car stops for red; the pacing system absorbs the delay.
+- **AI cars** do their own random walks on the same road graph. They use a standard car-following model, the Intelligent Driver Model (IDM), to keep a safe distance and stop at lights.
+- **The player car uses the same following model**, so it slows behind traffic naturally.
+- **Density settings:** off (0 cars), light (\~30), heavy (\~120, with lower cruise speeds). Exact numbers get tuned in the performance phase.
+- **Calm rule:** no AI car ever cuts in sharply or stops suddenly in front of the player.
+- Cars only need to exist near the player. Keep a pool and recycle cars that get far away.
+
+### 5. Environment: time of day and weather
+
+- **Time of day:** presets for sky color, sun angle, light colors and fog. At night, building windows and streetlights glow (glowing materials plus a soft bloom effect, not hundreds of real lights).
+- **Rain:** falling-rain particles near the camera, wet road shine (lower roughness, reflections), darker sky, and an animated windshield effect: droplets that streak, cleared by moving wipers.
+- **Fog:** scene fog with a lower view distance. This also helps performance.
+- **Settings are fixed for the MVP trip**. A gradual day-to-night change during long trips comes later.
+
+### 6. Audio
+
+- Browsers block sound until the user clicks; the Start button unlocks audio.
+- **Ambience:** engine hum (pitch follows speed), tire/road noise, rain on the roof, wipers, turn-signal click, a soft city background.
+- **Radio:** 2–3 stations (for example lofi, jazz, ambient) of royalty-free tracks. Check each track's license and keep a credits file. Station switching on a dashboard button and in the overlay.
+- **Mixer:** separate volume sliders for music and ambience, plus mute. Remember the levels.
+
+### 7. UI screens
+
+- **Setup screen:** duration (presets plus custom, 5–180 min), traffic, weather, time of day, route preference, radio station, and a Start button. A live 3D background of the parked car looks great here.
+- **Drive overlay:** hidden by default and shown when the mouse moves. Shows pause/resume, end trip, volume, fullscreen and the time left. Keyboard shortcuts: Space to pause, F for fullscreen, M to mute.
+- **Trip complete:** time studied, distance driven, a small map of the route, totals for today and this week, and buttons for a new trip or a 5-minute break.
+- **Tab title** shows time left (for example "23:14 — Road Trip"), which is useful while studying in another tab.
+
+### 8. Persistence
+
+- **localStorage only** for the MVP: last-used settings, audio levels, trip history (date, duration, distance, completed or ended early) and totals.
+- Store data with a version number so you can change the format later without breaking users' saved data.
+- No accounts and no backend until there's a reason for them.
+
+## Performance budget
+
+The target is 60 fps on a laptop with integrated graphics, with a low-power mode for weaker machines and battery use. Measure from the first week, not at the end.
+
+| Metric | Target |
+| --- | --- |
+| Frame rate (normal mode) | 60 fps on a mid-range laptop at 1080p |
+| Frame rate (low-power mode) | Steady 30 fps |
+| Draw calls per frame | Under 150 |
+| Triangles on screen | Under 500k |
+| First download | Under 15 MB, with a loading screen |
+| Time to first frame | Under 5 seconds on a normal connection |
+| Memory | Under 500 MB |
+
+**How to hit it:**
+
+- **Instancing and merged meshes:** draw all copies of a building, tree or streetlight in one draw call.
+- **Only draw what's nearby:** hide or skip chunks of the city far behind the car; fog hides the cutoff.
+- **Cap pixel ratio** at 1.5 (high-DPI screens otherwise render 4× the pixels).
+- **One shadow-casting light** with a small shadow map that follows the car, or baked shadows.
+- **Compress assets:** .glb with Draco or Meshopt compression, small shared textures.
+- **Stop rendering in hidden tabs** (the simulation still follows the clock).
+- **Low-power mode:** 30 fps cap, 75% resolution, no shadows, no bloom, fewer AI cars. Turn it on automatically if frame times stay slow for several seconds, and let the user toggle it.
+- **Show an fps meter** (stats.js) in development builds from day one.
+
+## Build phases
+
+Ten phases, each ending in something you can run and see. Each phase is one or a few Claude Code sessions plus your review.
+
+### Phase 0: Project setup
+
+- [ ] Create the GitHub repo and the Vite + React + TypeScript project
+- [ ] Add Three.js, Zustand, Vitest, ESLint, Prettier
+- [ ] Create the folder structure from the Architecture section
+- [ ] Add CLAUDE.md and docs/PLAN.md
+- [ ] Render a spinning cube with an fps meter
+- [ ] Connect the repo to Cloudflare Pages (or Vercel) so every push deploys
+
+**Done when:** the cube shows on a public URL.
+
+### Phase 1: City layout and road graph
+
+- [ ] Seeded random number generator
+- [ ] Grid city generator with removed segments, merged blocks and districts
+- [ ] Highway ring with ramps
+- [ ] Road graph with lengths, speed limits, road types and lane centerlines
+- [ ] Intersection turn curves
+- [ ] Parking spots
+- [ ] Debug top-down 2D view showing roads, nodes and parking spots
+- [ ] Tests: graph is fully connected, no dead ends, the same seed gives the same city
+
+**Done when:** the debug view shows a believable city map, and tests pass.
+
+### Phase 2: Route planning and pacing (the most important phase)
+
+- [ ] A\* shortest path on the road graph
+- [ ] Weighted random walk with route preferences and avoiding recent roads
+- [ ] Lazy route extension and the final-leg commit
+- [ ] Speed controller and arrival slowdown curve
+- [ ] Re-planning when too far ahead or behind
+- [ ] Headless trip simulator that runs a whole trip in milliseconds (fake clock)
+- [ ] Tests: across 100 seeds and durations of 5, 25, 60 and 180 min, every trip parks within ±2 s, with each route preference, with random delays injected
+- [ ] Debug view animates a dot driving the route at 60× speed
+
+**Done when:** all pacing tests pass and the debug dot always parks on time.
+
+### Phase 3: Driving in 3D
+
+- [ ] Grey-box 3D city built from the layout (simple boxes and flat roads)
+- [ ] Car follows the route in 3D with smooth turns
+- [ ] Driver camera with head sway and look-ahead
+- [ ] Simple interior with a rotating steering wheel
+- [ ] Turn signals (visual)
+
+**Done when:** you can watch a full 5-minute trip from the driver's seat, ending parked.
+
+### Phase 4: Timer, screens and saving
+
+- [ ] Setup screen with all MVP settings
+- [ ] Drive overlay with pause, resume, end, fullscreen and shortcuts
+- [ ] GPS screen on the dashboard with route and time left
+- [ ] Tab title countdown
+- [ ] Trip complete screen with stats and route map
+- [ ] localStorage for settings, audio levels and trip history
+- [ ] Correct behaviour when the tab is hidden for minutes, then shown again
+
+**Done when:** a full study session works end to end, including background tabs.
+
+### Phase 5: Art pass
+
+- [ ] Replace grey boxes with Kenney low-poly roads, buildings, props and car models
+- [ ] Improved interior model
+- [ ] Sky, sun, lighting and fog presets for each time of day
+- [ ] Night: lit windows, streetlights, headlights, soft bloom
+- [ ] Instancing and chunk hiding so performance stays on budget
+
+**Done when:** a screenshot looks good enough to post.
+
+### Phase 6: Weather and audio
+
+- [ ] Rain particles, wet roads, windshield droplets and wipers
+- [ ] Fog preset
+- [ ] Ambience: engine, road, rain, wipers, signal click
+- [ ] Radio with 2–3 stations, credits file, volume mixer
+
+**Done when:** a rainy night drive with the radio on feels cozy.
+
+### Phase 7: Traffic
+
+- [ ] Traffic lights with timed phases
+- [ ] AI cars with random walks and IDM car-following, pooled and recycled
+- [ ] Player car follows and stops at lights; pacing still lands on time
+- [ ] Off / light / heavy settings
+- [ ] Tests: pacing still parks within ±2 s in heavy traffic
+
+**Done when:** heavy traffic looks believable and arrival is still exact.
+
+### Phase 8: Performance and polish
+
+- [ ] Profile on a weak laptop; hit the performance budget
+- [ ] Low-power mode with automatic switching
+- [ ] Loading screen and asset compression
+- [ ] Check on Chrome, Firefox, Safari and Edge, and that it at least loads on a phone
+- [ ] Small details: smoother camera, sound fades, settings remembered
+
+**Done when:** all budget targets are met on your weakest test machine.
+
+### Phase 9: Launch
+
+- [ ] Name, domain, favicon, page title and a social preview image
+- [ ] Analytics and a simple feedback link
+- [ ] README with a GIF, how it works, and the tech stack
+- [ ] Record 15–30 second clips (the arrival at 0:00 is the best one)
+- [ ] Post to Reddit communities and TikTok; collect feedback
+
+**Done when:** strangers are using it and you have numbers for your resume.
+
+## Testing
+
+Automated tests cover the simulation, where correctness matters most; visuals are checked by eye with a short checklist.
+
+- **Unit tests (Vitest)** for `src/sim/`: random generator, city generator, road graph, A\*, random walk, speed controller.
+- **Pacing tests:** the headless trip simulator runs hundreds of full trips with a fake clock across seeds, durations (5–180 min), route preferences, traffic levels and injected delays (pauses, long red lights, a hidden tab). Every trip must park within ±2 s. These run on every push.
+- **Determinism tests:** the same seed and settings produce the same city and the same route.
+- **Manual checklist before each deploy:** start a 5-min trip, pause and resume, hide the tab for 2 minutes, switch weather and time of day, change radio and volume, end early, check the trip-complete screen.
+- **Performance check:** the fps meter on your weakest machine after every art or traffic change.
+- **CI:** a GitHub Actions workflow runs lint, type-check and tests on every push; deployment only happens if they pass.
+
+## Deployment and launch
+
+The site is static files on a free host, deployed automatically from GitHub; the only likely cost is a domain at about $10–20 a year.
+
+- **Hosting:** Cloudflare Pages, Vercel or Netlify, connected to the GitHub repo. Every push to `main` deploys; other branches get preview links.
+- **Domain:** buy one once you've chosen a name. Keep it short and easy to say.
+- **Caching:** long cache times for models and audio (file names include a content hash), so return visits load almost instantly.
+- **Analytics:** a privacy-friendly tool to count visitors, trips started and trips completed. Completed trips and total hours studied are your best resume numbers.
+- **Feedback:** a small "Send feedback" link to a form.
+- **Launch:** post short clips of the arrival moment and a rainy night drive. Good places to share: r/GetStudying, r/productivity, r/InternetIsBeautiful, r/threejs (for the tech crowd), TikTok and YouTube Shorts. Reply to every comment in the first few days and keep a list of requests.
+
+## Open decisions for you
+
+These are your calls. The plan assumes the defaults shown; change any you disagree with before starting.
+
+| Decision | Default in this plan | Alternatives |
+| --- | --- | --- |
+| Product name | Not chosen yet | Pick before Phase 9 |
+| UI framework | React for menus only | No framework (plain TS), or React Three Fiber for everything |
+| City style for v1 | Mixed: downtown, shops, houses, park | Neon night city, small coastal town |
+| Duration range | 5–180 min | Cap at 120 min for the MVP |
+| Pause behaviour | Car freezes in place | Car pulls over to the curb |
+| Radio source | 2–3 royalty-free stations | Ambient only for the MVP; add music later |
+| Mobile | Loads, not optimized | Fully supported from launch |
+
+## After the MVP
+
+Once people are using it, add features in roughly this order, guided by what users ask for.
+
+1. **Pomodoro breaks as gas-station stops:** the car pulls into a station for the break, then drives on.
+2. **Trip log and streaks:** a map of every route you've driven, weekly hours, streaks.
+3. **More cities and vibes:** neon night city, coastal town, snowy mountain village.
+4. **More camera views:** passenger window, chase cam, top-down.
+5. **Live day-night cycle** during long trips.
+6. **Accounts and cloud sync** (needed for paid features and multiple devices).
+7. **Convoy mode:** study with friends, driving together.
+
+**Monetization (later, but plan for it now):**
+
+- **Freemium:** the core stays free; premium unlocks extra cities, weather, cars, radio stations, full stats and custom Pomodoro settings.
+- **Cosmetics:** car models, interior decorations and dashboard items as small one-time purchases.
+- **Ads only on menus and the trip-complete screen, never during a drive.**
+- **Sponsorships:** a car brand's model, a sponsored city, study-related brands.
+- **Desktop version** (for example on Steam) with offline mode and higher graphics.
+
+**Hooks to build into the MVP so this is easy later:** store cities, cars, weather and stations as data definitions rather than hard-coded logic, keep a single `isUnlocked()` check for content, and keep the saved-data format versioned.
