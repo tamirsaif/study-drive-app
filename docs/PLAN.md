@@ -244,12 +244,12 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 
 ### Phase 0: Project setup
 
-- [ ] Create the GitHub repo and the Vite + React + TypeScript project
-- [ ] Add Three.js, Zustand, Vitest, ESLint, Prettier
-- [ ] Create the folder structure from the Architecture section
-- [ ] Add CLAUDE.md and docs/PLAN.md
-- [ ] Render a spinning cube with an fps meter
-- [ ] Connect the repo to Cloudflare Pages (or Vercel) so every push deploys
+- [x] Create the GitHub repo and the Vite + React + TypeScript project
+- [x] Add Three.js, Zustand, Vitest, ESLint, Prettier
+- [x] Create the folder structure from the Architecture section
+- [x] Add CLAUDE.md and docs/PLAN.md
+- [x] Render a spinning cube with an fps meter
+- [x] Connect the repo to Vercel so every push deploys
 
 **Done when:** the cube shows on a public URL.
 
