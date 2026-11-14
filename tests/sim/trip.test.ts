@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { at } from '../../src/sim/geometry';
 import { runTrip } from '../../src/sim/trip/headless';
+import { COMFORT_BRAKE } from '../../src/sim/routing/speeds';
 import { Trip } from '../../src/sim/trip/trip';
 import { cityFor } from './cities';
 
@@ -74,11 +75,20 @@ describe('Trip', () => {
     const result = runTrip({
       ...base,
       duration: 6 * 60,
-      delays: [{ at: 30, duration: 60 }],
+      delays: [{ at: 30, duration: 100 }],
     });
     expect(result.stats.delaysServed).toBe(1);
     expect(result.stats.replans).toBeGreaterThan(0);
     expect(Math.abs(result.error)).toBeLessThanOrEqual(2);
+  });
+
+  it('brakes for turns gently in every phase of the trip', () => {
+    // Without forced stops, all braking is for turns and the final stop, which should
+    // use comfortable braking. (A 0.2 s step can overshoot the curve by a little.)
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const result = runTrip({ ...base, seed });
+      expect(result.stats.maxDecel).toBeLessThanOrEqual(COMFORT_BRAKE * 1.15);
+    }
   });
 
   it('works with every route preference', () => {

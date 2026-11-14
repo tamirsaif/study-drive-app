@@ -12,16 +12,16 @@
  */
 
 /** Braking of the final stop (m/s²). Low, so the car rolls gently into the spot. */
-export const ARRIVAL_DECEL = 0.2;
+export const ARRIVAL_DECEL = 0.5;
 /** The trip shows as "arriving" for its last this-many seconds. */
-export const ARRIVAL_TIME = 45;
+export const ARRIVAL_TIME = 30;
 
 /** Gentle acceleration and braking limits (m/s²), so there are no sudden moves. */
-export const MAX_ACCEL = 1;
+export const MAX_ACCEL = 1.5;
 /** Braking for real limits: a tight turn ahead, a stop line, the end of the road. */
-export const MAX_DECEL = 1.5;
+export const MAX_DECEL = 2.2;
 /** Braking the pacing itself may ask for. Low enough that pace changes go unnoticed. */
-export const PACING_DECEL = 0.7;
+export const PACING_DECEL = 1.3;
 
 /** Normal pace range: from 70% to 115% of normal speed... */
 export const PACE_MIN = 0.7;

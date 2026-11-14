@@ -33,17 +33,21 @@ export const REPLAN_DEADLINE = 100;
 /** "The last minutes": the pace may vary more, and isn't eased. */
 const LATE_TIME = 120;
 const REPLAN_COOLDOWN = 15;
-/** Re-plan if the pace needed drifts outside this range. */
-const REPLAN_LOW = 0.75;
-const REPLAN_HIGH = 1;
-/** Plan final legs at 90% of normal speed, leaving room to catch up after delays. */
-const PLAN_PACE = 0.9;
+/**
+ * Re-plan if the pace needed drifts outside this range. The upper bound sits about
+ * halfway between PLAN_PACE and 1, so a delay that eats half the slack gets the
+ * slack restored while route changes are still allowed.
+ */
+const REPLAN_LOW = 0.7;
+const REPLAN_HIGH = 0.92;
+/** Plan final legs at 85% of normal speed, leaving room to catch up after delays. */
+const PLAN_PACE = 0.85;
 /** How far ahead to look for upcoming slow stretches. */
 const LOOK_AHEAD_DISTANCE = 200;
 /** A route change must start at least this far ahead of the car. */
 const MIN_CHANGE_DISTANCE = 40;
-/** Braking for stop lines (m/s²); stepping slightly overshoots it, so keep it below 1. */
-const STOP_BRAKE = 0.8;
+/** Braking for stop lines (m/s²); stepping overshoots it slightly, so it sits below MAX_DECEL. */
+const STOP_BRAKE = 1.4;
 /** The final stop can only affect the last stretch this long (fast roads, gentle braking). */
 const STOP_CURVE_RANGE = 700;
 export const MIN_TRIP_SECONDS = 60;
@@ -255,24 +259,26 @@ export class Trip {
   /** The speed the pacing wants right now (followed gently, see nextSpeed). */
   private targetSpeed(): number {
     const seg = at(this.route.segments, this.route.indexAt(this.distance));
+    let target: number;
     if (this.phase === 'cruising') {
       this.pace = 1;
-      return seg.cruise;
+      target = seg.cruise;
+    } else {
+      const late = this.timeLeft <= LATE_TIME;
+      const wanted = clamp(
+        neededPace(this.nominalTimeLeft(), this.timeLeft),
+        late ? LATE_PACE_MIN : PACE_MIN,
+        late ? LATE_PACE_MAX : PACE_MAX,
+      );
+      // Early on, ease the pace so commits and re-plans are never felt. In the last
+      // minutes follow it directly: that is what makes the arrival land exactly on time.
+      this.pace = late
+        ? wanted
+        : clamp(wanted, this.pace - PACE_RATE * STEP, this.pace + PACE_RATE * STEP);
+      target = this.pace * Math.min(seg.cruise, stopCurveSpeed(this.route.length - this.distance));
     }
-    const late = this.timeLeft <= LATE_TIME;
-    const wanted = clamp(
-      neededPace(this.nominalTimeLeft(), this.timeLeft),
-      late ? LATE_PACE_MIN : PACE_MIN,
-      late ? LATE_PACE_MAX : PACE_MAX,
-    );
-    // Early on, ease the pace so commits and re-plans are never felt. In the last
-    // minutes follow it directly: that is what makes the arrival land exactly on time.
-    this.pace = late
-      ? wanted
-      : clamp(wanted, this.pace - PACE_RATE * STEP, this.pace + PACE_RATE * STEP);
-    let target =
-      this.pace * Math.min(seg.cruise, stopCurveSpeed(this.route.length - this.distance));
-    // Ease off early for slower stretches ahead (turns), with comfortable braking.
+    // In every phase, ease off early for slower stretches ahead (turns) with
+    // comfortable braking, so the firmer safety-net limit never has to step in.
     const route = this.route;
     for (let j = route.indexAt(this.distance) + 1; j < route.segments.length; j++) {
       const gap = route.startOf(j) - this.distance;
