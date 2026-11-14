@@ -12,7 +12,7 @@ export interface CityConfig {
   mergeShare: number;
   /** Distance from the outer city street to the highway ring's centerline. */
   highwayGap: number;
-  /** Radius of the highway ring's rounded corners. */
+  /** Radius of the highway ring's rounded corners. 250 m allows full speed (80 km/h). */
   highwayCornerRadius: number;
   minInterchanges: number;
   maxInterchanges: number;
@@ -29,7 +29,7 @@ export const DEFAULT_CITY_CONFIG: CityConfig = {
   arterialEvery: 4,
   mergeShare: 0.11,
   highwayGap: 120,
-  highwayCornerRadius: 100,
+  highwayCornerRadius: 250,
   minInterchanges: 4,
   maxInterchanges: 6,
   curbParkingChance: 0.35,

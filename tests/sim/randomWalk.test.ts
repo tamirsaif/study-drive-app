@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { at } from '../../src/sim/geometry';
+import { RoutePlanner } from '../../src/sim/routing/planner';
+import { RECENT_MEMORY, type RoutePreference } from '../../src/sim/routing/randomWalk';
+import { createRng } from '../../src/sim/rng';
+import { cityFor } from './cities';
+
+const city = cityFor(3);
+
+/** A long random walk; returns the edges driven, in order. */
+function walk(preference: RoutePreference, seed: number, steps: number): number[] {
+  const planner = new RoutePlanner(city, preference, createRng(seed));
+  planner.startFromRandomSpot();
+  for (let k = 0; k < steps; k++) planner.extendRandom();
+  return planner.route.segments.filter((s) => s.kind === 'edge').map((s) => s.ref);
+}
+
+const street = (id: number): number => {
+  const twin = at(city.graph.edges, id).twin;
+  return twin === null ? id : Math.min(id, twin);
+};
+
+const highwayShare = (edges: number[]): number => {
+  let total = 0;
+  let highway = 0;
+  for (const id of edges) {
+    const e = at(city.graph.edges, id);
+    total += e.length;
+    if (e.type === 'highway') highway += e.length;
+  }
+  return highway / total;
+};
+
+describe('random walk', () => {
+  it('gives the same walk for the same seed', () => {
+    expect(walk('normal', 7, 300)).toEqual(walk('normal', 7, 300));
+    expect(walk('normal', 7, 300)).not.toEqual(walk('normal', 8, 300));
+  });
+
+  it('rarely drives the same street twice in a short while', () => {
+    const edges = walk('normal', 1, 2000).filter((id) => at(city.graph.edges, id).twin !== null);
+    let repeats = 0;
+    for (let k = 1; k < edges.length; k++) {
+      const recent = edges.slice(Math.max(0, k - RECENT_MEMORY / 2), k).map(street);
+      if (recent.includes(street(at(edges, k)))) repeats++;
+    }
+    expect(repeats / edges.length).toBeLessThan(0.1);
+  });
+
+  it('never uses the highway when avoiding highways', () => {
+    for (const id of walk('avoidHighways', 2, 3000)) {
+      expect(['local', 'arterial']).toContain(at(city.graph.edges, id).type);
+    }
+  });
+
+  it('spends more of the drive on the highway when preferring highways', () => {
+    const normal = highwayShare(walk('normal', 4, 3000));
+    const prefer = highwayShare(walk('preferHighways', 4, 3000));
+    expect(prefer).toBeGreaterThan(normal * 1.5);
+    expect(prefer).toBeGreaterThan(0.3);
+  });
+});

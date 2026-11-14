@@ -4,11 +4,15 @@ import type { Polyline } from '../sim/geometry';
 import { LANE_WIDTH } from '../sim/roads/profiles';
 import type { NodeKind, RoadType, TurnKind } from '../sim/roads/types';
 import type { Seed } from '../sim/rng';
+import { ROUTE_PREFERENCES, type RoutePreference } from '../sim/routing/randomWalk';
+import { Trip } from '../sim/trip/trip';
 
 /**
  * A flat 2D map of the generated city for checking the generator by eye: blocks by
  * district, roads by type, lanes with direction arrows, turn curves, nodes and
- * parking spots. Plain Canvas 2D, opened with ?debug=map; it never feeds back into the sim.
+ * parking spots. The Drive panel runs a real Trip and animates a dot along its route,
+ * sped up, to check the pacing by eye. Plain Canvas 2D, opened with ?debug=map; it only
+ * reads the simulation, never changes it.
  */
 
 const DISTRICT_COLORS: Record<District, string> = {
@@ -38,6 +42,10 @@ const TURN_COLORS: Record<TurnKind, string> = {
 };
 const GROUND = '#e4e8dc';
 const SPOT_COLOR = '#3a86ff';
+const ROUTE_PAST = 'rgba(235, 235, 240, 0.85)';
+const ROUTE_WANDER = '#2f6fed';
+const ROUTE_FINAL = '#18a058';
+const CAR_COLOR = '#e63946';
 
 interface Camera {
   /** World point at the centre of the screen. */
@@ -53,6 +61,32 @@ interface Layers {
   nodes: boolean;
   parking: boolean;
 }
+
+/** The city's static drawing, built once per city and reused every frame. */
+interface CityPaths {
+  surface: Map<string, Path2D>;
+  bridges: Path2D;
+  laneMarks: Path2D;
+  arrows: Path2D;
+  turns: Map<TurnKind, Path2D>;
+}
+
+/** A trip being animated on the map. */
+interface DriveSession {
+  trip: Trip;
+  seed: number;
+  /** Trip time and real time (ms) when the playback speed was last set. */
+  baseTripTime: number;
+  baseRealMs: number;
+  speedUp: number;
+  /** Cached route drawing, rebuilt when the route or the car's segment changes. */
+  routeKey: string;
+  past: Path2D;
+  ahead: Path2D;
+}
+
+const SPEED_UPS = [1, 10, 60, 600];
+const TRIP_MINUTES = [5, 25, 60, 180];
 
 export interface TopDownView {
   dispose(): void;
@@ -84,27 +118,85 @@ export function mountTopDownView(
   const panel = buildPanel(container, initialSeed, layers, {
     regenerate: (seed) => load(seed),
     redraw: () => requestDraw(),
+    startTrip: (minutes, preference) => startTrip(minutes, preference),
+    stopTrip: () => stopTrip(),
+    setSpeedUp: (speedUp) => setSpeedUp(speedUp),
   });
 
   let city: City;
+  let paths: CityPaths;
   let camera: Camera = { x: 0, y: 0, zoom: 1 };
   let frame = 0;
+  let drive: DriveSession | null = null;
 
   function load(seedText: string): void {
+    stopTrip();
     const started = performance.now();
     city = generateCity(parseSeed(seedText));
     const ms = performance.now() - started;
+    paths = buildCityPaths(city);
     camera = fitCamera(city, canvas.clientWidth, canvas.clientHeight);
     panel.showStats(statsText(city, seedText, ms));
     onSeedChange(seedText);
     requestDraw();
   }
 
+  function startTrip(minutes: number, preference: RoutePreference): void {
+    const seed = Math.floor(Math.random() * 1_000_000);
+    const trip = new Trip({ city, duration: minutes * 60, preference, seed });
+    drive = {
+      trip,
+      seed,
+      baseTripTime: 0,
+      baseRealMs: performance.now(),
+      speedUp: panel.speedUp(),
+      routeKey: '',
+      past: new Path2D(),
+      ahead: new Path2D(),
+    };
+    requestDraw();
+  }
+
+  function stopTrip(): void {
+    drive = null;
+    panel.showDrive('');
+    requestDraw();
+  }
+
+  /** Trip time now: real time since the last speed change, sped up. */
+  function tripTime(d: DriveSession): number {
+    return d.baseTripTime + ((performance.now() - d.baseRealMs) / 1000) * d.speedUp;
+  }
+
+  function setSpeedUp(speedUp: number): void {
+    if (!drive) return;
+    // Re-base so changing speed never jumps the car.
+    drive.baseTripTime = tripTime(drive);
+    drive.baseRealMs = performance.now();
+    drive.speedUp = speedUp;
+  }
+
   function requestDraw(): void {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      draw(ctx as CanvasRenderingContext2D, canvas, city, camera, layers);
+      const g = ctx as CanvasRenderingContext2D;
+      const t = drive ? tripTime(drive) : 0;
+      if (drive) {
+        drive.trip.advanceTo(t);
+        if (panel.follow()) {
+          const car = drive.trip.route.sample(drive.trip.displayDistance(t)).pos;
+          camera.x = car.x;
+          camera.y = car.y;
+        }
+      }
+      draw(g, canvas, city, paths, camera, layers);
+      if (drive) {
+        drawDrive(g, drive, t, camera);
+        panel.showDrive(driveText(drive, t));
+        // Keep animating until the car has parked.
+        if (drive.trip.phase !== 'parked') requestDraw();
+      }
     });
   }
 
@@ -167,6 +259,7 @@ function draw(
   ctx: CanvasRenderingContext2D,
   canvas: HTMLCanvasElement,
   city: City,
+  paths: CityPaths,
   cam: Camera,
   layers: Layers,
 ): void {
@@ -198,72 +291,32 @@ function draw(
     ctx.fillRect(r.minX, r.minY, r.maxX - r.minX, r.maxY - r.minY);
   }
 
-  const { edges, movements, nodes } = city.graph;
-
-  // Road surface: every lane and every turn curve, stroked one lane wide.
-  // Batched into one path per colour so the whole city is a handful of draw calls.
-  const surface = new Map<string, Path2D>();
-  const addTo = (color: string, line: Polyline): void => {
-    let path = surface.get(color);
-    if (!path) surface.set(color, (path = new Path2D()));
-    tracePolyline(path, line);
-  };
-  for (const edge of edges) {
-    if (edge.elevated) continue;
-    for (const lane of edge.laneCenterlines) addTo(ROAD_COLORS[edge.type], lane);
-  }
-  for (const m of movements) {
-    const from = edges[m.fromEdge];
-    if (from && !from.elevated) addTo(ROAD_COLORS[from.type], m.path);
-  }
   ctx.lineWidth = LANE_WIDTH + 0.4;
-  for (const [color, path] of surface) {
+  for (const [color, path] of paths.surface) {
     ctx.strokeStyle = color;
     ctx.stroke(path);
   }
-
   // Bridges: a pale outline, then the deck, so they read as passing over.
-  const bridges = new Path2D();
-  for (const edge of edges) {
-    if (edge.elevated) for (const lane of edge.laneCenterlines) tracePolyline(bridges, lane);
-  }
-  for (const m of movements) {
-    if (edges[m.fromEdge]?.elevated || edges[m.toEdge]?.elevated) tracePolyline(bridges, m.path);
-  }
   ctx.strokeStyle = '#f4f4f4';
   ctx.lineWidth = LANE_WIDTH + 2;
-  ctx.stroke(bridges);
+  ctx.stroke(paths.bridges);
   ctx.strokeStyle = ROAD_COLORS.ramp;
   ctx.lineWidth = LANE_WIDTH;
-  ctx.stroke(bridges);
+  ctx.stroke(paths.bridges);
 
   if (layers.lanes && cam.zoom > 1.5) {
-    const marks = new Path2D();
-    const arrows = new Path2D();
-    for (const edge of edges) {
-      for (const lane of edge.laneCenterlines) {
-        tracePolyline(marks, lane);
-        addArrow(arrows, lane);
-      }
-    }
     ctx.setLineDash([3, 3]);
     ctx.strokeStyle = 'rgba(255,255,255,0.7)';
     ctx.lineWidth = Math.max(0.15, px);
-    ctx.stroke(marks);
+    ctx.stroke(paths.laneMarks);
     ctx.setLineDash([]);
     ctx.fillStyle = 'rgba(255,255,255,0.9)';
-    ctx.fill(arrows);
+    ctx.fill(paths.arrows);
   }
 
   if (layers.turns) {
-    const byTurn = new Map<TurnKind, Path2D>();
-    for (const m of movements) {
-      let path = byTurn.get(m.turn);
-      if (!path) byTurn.set(m.turn, (path = new Path2D()));
-      tracePolyline(path, m.path);
-    }
     ctx.lineWidth = Math.max(0.2, 1.5 * px);
-    for (const [turn, path] of byTurn) {
+    for (const [turn, path] of paths.turns) {
       ctx.strokeStyle = TURN_COLORS[turn];
       ctx.stroke(path);
     }
@@ -289,13 +342,129 @@ function draw(
 
   if (layers.nodes) {
     const radius = Math.max(1, 3 * px);
-    for (const node of nodes) {
+    for (const node of city.graph.nodes) {
       ctx.fillStyle = NODE_COLORS[node.kind];
       ctx.beginPath();
       ctx.arc(node.pos.x, node.pos.y, radius, 0, Math.PI * 2);
       ctx.fill();
     }
   }
+}
+
+/**
+ * Builds the city's road drawing once. Every lane and turn curve is batched into one
+ * path per colour, so the whole city is a handful of draw calls per frame.
+ */
+function buildCityPaths(city: City): CityPaths {
+  const { edges, movements } = city.graph;
+  const surface = new Map<string, Path2D>();
+  const addTo = (color: string, line: Polyline): void => {
+    let path = surface.get(color);
+    if (!path) surface.set(color, (path = new Path2D()));
+    tracePolyline(path, line);
+  };
+  const bridges = new Path2D();
+  const laneMarks = new Path2D();
+  const arrows = new Path2D();
+  for (const edge of edges) {
+    for (const lane of edge.laneCenterlines) {
+      if (edge.elevated) tracePolyline(bridges, lane);
+      else addTo(ROAD_COLORS[edge.type], lane);
+      tracePolyline(laneMarks, lane);
+      addArrow(arrows, lane);
+    }
+  }
+  const turns = new Map<TurnKind, Path2D>();
+  for (const m of movements) {
+    const from = edges[m.fromEdge];
+    if (from?.elevated || edges[m.toEdge]?.elevated) tracePolyline(bridges, m.path);
+    else if (from) addTo(ROAD_COLORS[from.type], m.path);
+    let path = turns.get(m.turn);
+    if (!path) turns.set(m.turn, (path = new Path2D()));
+    tracePolyline(path, m.path);
+  }
+  return { surface, bridges, laneMarks, arrows, turns };
+}
+
+/** The trip's route (grey behind the car, blue or green ahead), the spot and the car. */
+function drawDrive(ctx: CanvasRenderingContext2D, d: DriveSession, t: number, cam: Camera): void {
+  const { trip } = d;
+  const route = trip.route;
+  const s = trip.displayDistance(t);
+  const index = route.indexAt(s);
+  const key = `${route.version}:${index}`;
+  if (key !== d.routeKey) {
+    d.routeKey = key;
+    d.past = new Path2D();
+    d.ahead = new Path2D();
+    route.segments.forEach((seg, i) => tracePolyline(i < index ? d.past : d.ahead, seg.path));
+  }
+  const px = 1 / cam.zoom;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(1.2, 3 * px);
+  ctx.strokeStyle = ROUTE_PAST;
+  ctx.stroke(d.past);
+  ctx.strokeStyle = trip.phase === 'cruising' ? ROUTE_WANDER : ROUTE_FINAL;
+  ctx.stroke(d.ahead);
+
+  const ring = (x: number, y: number, color: string): void => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(0.8, 2.5 * px);
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(6, 9 * px), 0, Math.PI * 2);
+    ctx.stroke();
+  };
+  ring(trip.startSpot.pos.x, trip.startSpot.pos.y, ROUTE_PAST);
+  if (trip.spot) ring(trip.spot.pos.x, trip.spot.pos.y, ROUTE_FINAL);
+
+  // The car: a triangle pointing where it's heading, at least a few pixels big.
+  const { pos, heading } = route.sample(s);
+  const size = Math.max(4, 8 * px);
+  ctx.save();
+  ctx.translate(pos.x, pos.y);
+  ctx.rotate(heading);
+  ctx.fillStyle = CAR_COLOR;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(0.4, 1.5 * px);
+  ctx.beginPath();
+  ctx.moveTo(size, 0);
+  ctx.lineTo(-size * 0.7, size * 0.6);
+  ctx.lineTo(-size * 0.7, -size * 0.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+const PHASE_LABELS = {
+  cruising: 'wandering',
+  finalLeg: 'heading to the spot',
+  arriving: 'arriving',
+  parked: 'parked',
+} as const;
+
+function clockText(seconds: number): string {
+  const sign = seconds < 0 ? '-' : '';
+  const total = Math.round(Math.abs(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = String(total % 60).padStart(2, '0');
+  return h > 0 ? `${sign}${h}:${String(m).padStart(2, '0')}:${sec}` : `${sign}${m}:${sec}`;
+}
+
+function driveText(d: DriveSession, t: number): string {
+  const { trip } = d;
+  const lines = [
+    `trip seed ${d.seed} · ${d.speedUp}× speed · ${PHASE_LABELS[trip.phase]}`,
+    `time left ${clockText(Math.max(0, trip.duration - Math.min(t, trip.duration)))} · ` +
+      `${(trip.speed * 3.6).toFixed(0)} km/h · pace ${trip.phase === 'parked' ? '–' : `${(trip.pace * 100).toFixed(0)}%`}`,
+    `driven ${(trip.distance / 1000).toFixed(2)} km · re-plans ${trip.stats.replans}`,
+  ];
+  if (trip.arrivalTime !== null) {
+    const error = trip.arrivalTime - trip.duration;
+    lines.push(`parked ${Math.abs(error).toFixed(1)} s ${error <= 0 ? 'early' : 'late'} ✔`);
+  }
+  return lines.join('\n');
 }
 
 function tracePolyline(path: Path2D, line: Polyline): void {
@@ -339,6 +508,16 @@ function statsText(city: City, seed: string, ms: number): string {
 interface PanelActions {
   regenerate(seed: string): void;
   redraw(): void;
+  startTrip(minutes: number, preference: RoutePreference): void;
+  stopTrip(): void;
+  setSpeedUp(speedUp: number): void;
+}
+
+interface Panel {
+  showStats(text: string): void;
+  showDrive(text: string): void;
+  speedUp(): number;
+  follow(): boolean;
 }
 
 /** Seed box, layer toggles, stats and a legend, floating over the map. */
@@ -347,7 +526,7 @@ function buildPanel(
   initialSeed: string,
   layers: Layers,
   actions: PanelActions,
-): { showStats(text: string): void } {
+): Panel {
   const panel = document.createElement('div');
   panel.style.cssText =
     'position:absolute;top:12px;left:12px;max-width:calc(100% - 48px);padding:10px 12px;' +
@@ -400,6 +579,9 @@ function buildPanel(
     ['ramp junction', NODE_COLORS.rampJunction],
     ['merge', NODE_COLORS.merge],
     ['diverge', NODE_COLORS.diverge],
+    ['route ahead', ROUTE_WANDER],
+    ['final leg', ROUTE_FINAL],
+    ['car', CAR_COLOR],
     ['left turn', TURN_COLORS.left],
     ['right turn', TURN_COLORS.right],
     ['straight', TURN_COLORS.straight],
@@ -420,13 +602,65 @@ function buildPanel(
   legend.style.marginTop = '4px';
   legendBox.append(summary, legend);
 
-  panel.append(row, toggles, stats, legendBox);
+  // Drive: run a real trip and watch the dot, sped up.
+  const driveRow = document.createElement('div');
+  driveRow.style.cssText =
+    'display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0 4px;' +
+    'padding-top:8px;border-top:1px solid rgba(0,0,0,0.1)';
+  const minutes = select(
+    'Trip length',
+    TRIP_MINUTES.map((m) => [String(m), `${m} min`]),
+    '25',
+  );
+  const preference = select(
+    'Route preference',
+    ROUTE_PREFERENCES.map((p) => [p, p]),
+    'normal',
+  );
+  const speed = select(
+    'Playback speed',
+    SPEED_UPS.map((x) => [String(x), `${x}×`]),
+    '60',
+  );
+  speed.addEventListener('change', () => actions.setSpeedUp(Number(speed.value)));
+  const start = button('Start trip', () =>
+    actions.startTrip(Number(minutes.value), preference.value as RoutePreference),
+  );
+  const stop = button('Stop', () => actions.stopTrip());
+  const followLabel = document.createElement('label');
+  const followBox = document.createElement('input');
+  followBox.type = 'checkbox';
+  followLabel.append(followBox, ' follow');
+  driveRow.append(minutes, preference, speed, start, stop, followLabel);
+  const driveStatus = document.createElement('pre');
+  driveStatus.style.cssText = 'margin:0 0 6px;font:inherit;white-space:pre-wrap';
+
+  panel.append(row, toggles, stats, driveRow, driveStatus, legendBox);
   container.append(panel);
   return {
     showStats: (text) => {
       stats.textContent = text;
     },
+    showDrive: (text) => {
+      if (driveStatus.textContent !== text) driveStatus.textContent = text;
+    },
+    speedUp: () => Number(speed.value),
+    follow: () => followBox.checked,
   };
+}
+
+function select(label: string, options: Array<[string, string]>, value: string): HTMLSelectElement {
+  const el = document.createElement('select');
+  el.setAttribute('aria-label', label);
+  el.style.cssText = 'font:inherit;padding:1px 2px';
+  for (const [v, text] of options) {
+    const option = document.createElement('option');
+    option.value = v;
+    option.textContent = text;
+    el.append(option);
+  }
+  el.value = value;
+  return el;
 }
 
 function button(text: string, onClick: () => void): HTMLButtonElement {

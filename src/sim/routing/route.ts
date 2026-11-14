@@ -1,0 +1,242 @@
+import type { City } from '../city/generateCity';
+import {
+  add,
+  at,
+  distance,
+  fromHeading,
+  headingOf,
+  pointAlong,
+  polylineLength,
+  rightOf,
+  sampleCubicBezier,
+  scale,
+  sub,
+  type Polyline,
+  type Vec2,
+} from '../geometry';
+import type { ParkingSpot } from '../roads/types';
+import { movementTime, type SpeedTable } from './speeds';
+
+/**
+ * A route is the list of pieces the car drives, in order. The car's whole state is
+ * "how far along the route am I", so its position and direction always come from
+ * sampling these pieces. No physics engine is involved.
+ */
+
+export type SegmentKind = 'edge' | 'movement' | 'pullOut' | 'pullIn';
+
+export interface RouteSegment {
+  kind: SegmentKind;
+  /** Edge id, movement id, or parking spot id, depending on the kind. */
+  ref: number;
+  path: Polyline;
+  length: number;
+  /** Normal driving speed on this piece (m/s). */
+  cruise: number;
+  /** Never drive faster than this here (m/s). */
+  max: number;
+  /** Expected time to drive this piece at normal pace, including slowing for turns. */
+  time: number;
+  /** Edge pieces only: the stretch of the edge driven, and the lanes at each end. */
+  from: number;
+  to: number;
+  entryLane: number;
+  /** null until the next turn is known (the lane to finish in depends on it). */
+  exitLane: number | null;
+}
+
+/** Length of the curve from a parking spot to the road and back. */
+export const PULL_LENGTH = 12;
+/** Speed for pulling in and out of a spot. */
+export const PULL_SPEED = 3;
+/** Resample edges every few meters so lane changes come out smooth. */
+const EDGE_SAMPLE_STEP = 4;
+
+export class Route {
+  readonly segments: RouteSegment[] = [];
+  /** Distance along the route where each segment starts. */
+  private readonly starts: number[] = [];
+  /** Nominal (normal-pace) time at which each segment starts. */
+  private readonly times: number[] = [];
+  /** Goes up on every change, so callers can tell when cached values are stale. */
+  version = 0;
+
+  get length(): number {
+    const n = this.segments.length;
+    return n === 0 ? 0 : at(this.starts, n - 1) + at(this.segments, n - 1).length;
+  }
+
+  /** Time to drive the whole route at normal pace. */
+  get nominalTime(): number {
+    const n = this.segments.length;
+    if (n === 0) return 0;
+    const last = at(this.segments, n - 1);
+    return at(this.times, n - 1) + last.time;
+  }
+
+  get last(): RouteSegment | undefined {
+    return this.segments[this.segments.length - 1];
+  }
+
+  startOf(index: number): number {
+    return at(this.starts, index);
+  }
+
+  push(segment: RouteSegment): void {
+    this.starts.push(this.length);
+    this.times.push(this.nominalTime);
+    this.segments.push(segment);
+    this.version++;
+  }
+
+  /** Replaces the last segment (used when its exit lane or end point changes). */
+  replaceLast(segment: RouteSegment): void {
+    this.segments[this.segments.length - 1] = segment;
+    this.version++;
+  }
+
+  /** Keeps only the first `count` segments. */
+  truncate(count: number): void {
+    this.segments.length = count;
+    this.starts.length = count;
+    this.times.length = count;
+    this.version++;
+  }
+
+  /** Index of the segment containing distance s (clamped to the route). */
+  indexAt(s: number): number {
+    let lo = 0;
+    let hi = this.segments.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (at(this.starts, mid) <= s) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  /** Position and heading at distance s along the route. */
+  sample(s: number): { pos: Vec2; heading: number } {
+    const i = this.indexAt(s);
+    const { pos, dir } = pointAlong(at(this.segments, i).path, s - at(this.starts, i));
+    return { pos, heading: headingOf(dir) };
+  }
+
+  /** Normal-pace time from the start of the route to distance s. */
+  nominalTimeAt(s: number): number {
+    if (this.segments.length === 0) return 0;
+    const clamped = Math.min(Math.max(s, 0), this.length);
+    const i = this.indexAt(clamped);
+    const seg = at(this.segments, i);
+    const share = seg.length > 0 ? (clamped - at(this.starts, i)) / seg.length : 0;
+    return at(this.times, i) + share * seg.time;
+  }
+
+  nominalTimeBetween(s0: number, s1: number): number {
+    return Math.max(0, this.nominalTimeAt(s1) - this.nominalTimeAt(s0));
+  }
+}
+
+/**
+ * The car's path along part of an edge, moving smoothly from one lane to another
+ * if the next turn needs a different lane. The lane change happens in the middle
+ * of the edge, eased in and out.
+ */
+export function edgeSegment(
+  city: City,
+  speeds: SpeedTable,
+  edgeId: number,
+  from: number,
+  to: number,
+  entryLane: number,
+  exitLane: number | null,
+): RouteSegment {
+  const edge = at(city.graph.edges, edgeId);
+  const offsetIn = at(edge.laneOffsets, entryLane);
+  const offsetOut = at(edge.laneOffsets, exitLane ?? entryLane);
+  const path: Polyline = [];
+  const steps = Math.max(1, Math.ceil((to - from) / EDGE_SAMPLE_STEP));
+  for (let k = 0; k <= steps; k++) {
+    const s = from + ((to - from) * k) / steps;
+    const { pos, dir } = pointAlong(edge.centerline, s);
+    const t = Math.min(1, Math.max(0, (s / edge.length - 0.25) / 0.5));
+    const eased = t * t * (3 - 2 * t);
+    path.push(add(pos, scale(rightOf(dir), offsetIn + (offsetOut - offsetIn) * eased)));
+  }
+  const length = polylineLength(path);
+  const cruise = speeds.edgeCruise[edgeId] ?? 1;
+  return {
+    kind: 'edge',
+    ref: edgeId,
+    path,
+    length,
+    cruise,
+    time: length / cruise,
+    max: speeds.edgeMax[edgeId] ?? 1,
+    from,
+    to,
+    entryLane,
+    exitLane,
+  };
+}
+
+export function movementSegment(city: City, speeds: SpeedTable, movementId: number): RouteSegment {
+  const m = at(city.graph.movements, movementId);
+  return {
+    kind: 'movement',
+    ref: movementId,
+    path: m.path,
+    length: m.length,
+    cruise: speeds.movementCruise[movementId] ?? 1,
+    time: movementTime(speeds, movementId, m.length),
+    max: speeds.movementMax[movementId] ?? 1,
+    from: 0,
+    to: m.length,
+    entryLane: m.fromLane,
+    exitLane: m.toLane,
+  };
+}
+
+/** Curve from a parked spot out into the curb lane, PULL_LENGTH further along. */
+export function pullOutSegment(city: City, spot: ParkingSpot): RouteSegment {
+  const lane = at(at(city.graph.edges, spot.edgeId).laneCenterlines, 0);
+  const end = pointAlong(lane, spot.offset + PULL_LENGTH);
+  return pullSegment('pullOut', spot.id, spot.pos, fromHeading(spot.heading), end.pos, end.dir);
+}
+
+/** Curve from the curb lane into the spot, starting PULL_LENGTH before it. */
+export function pullInSegment(city: City, spot: ParkingSpot): RouteSegment {
+  const lane = at(at(city.graph.edges, spot.edgeId).laneCenterlines, 0);
+  const start = pointAlong(lane, spot.offset - PULL_LENGTH);
+  return pullSegment('pullIn', spot.id, start.pos, start.dir, spot.pos, fromHeading(spot.heading));
+}
+
+function pullSegment(
+  kind: 'pullOut' | 'pullIn',
+  spotId: number,
+  a: Vec2,
+  dirA: Vec2,
+  b: Vec2,
+  dirB: Vec2,
+): RouteSegment {
+  const handle = distance(a, b) * 0.4;
+  const path = sampleCubicBezier(
+    [a, add(a, scale(dirA, handle)), sub(b, scale(dirB, handle)), b],
+    10,
+  );
+  const length = polylineLength(path);
+  return {
+    kind,
+    ref: spotId,
+    path,
+    length,
+    cruise: PULL_SPEED,
+    // Starting from or stopping at rest adds about v / (2a) over driving at PULL_SPEED.
+    time: length / PULL_SPEED + PULL_SPEED / 2,
+    max: PULL_SPEED + 1,
+    from: 0,
+    to: length,
+    entryLane: 0,
+    exitLane: 0,
+  };
+}

@@ -100,7 +100,9 @@ export function slicePolyline(points: Polyline, s0: number, s1: number): Polylin
  * Each vertex moves along the average of its neighbouring segment normals, stretched
  * at bends so both sides stay exactly `offset` away (a miter join).
  */
-export function offsetPolyline(points: Polyline, offset: number): Polyline {
+export function offsetPolyline(input: Polyline, offset: number): Polyline {
+  // Duplicate points have no direction and would bend the offset line.
+  const points = input.filter((p, i) => i === 0 || distance(p, at(input, i - 1)) > 1e-6);
   if (offset === 0) return points.map((p) => ({ ...p }));
   const n = points.length;
   return points.map((p, i) => {

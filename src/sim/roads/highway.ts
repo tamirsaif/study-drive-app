@@ -310,7 +310,7 @@ function roundedRectLoop(r: Rect, radius: number): Polyline {
       points.push(add(centre, vec(Math.cos(a) * radius, Math.sin(a) * radius)));
     }
   }
-  points.push(at(points, 0));
+  // The last arc already ends exactly at the start point, so the loop is closed.
   return points;
 }
 

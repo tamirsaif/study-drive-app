@@ -268,14 +268,14 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 
 ### Phase 2: Route planning and pacing (the most important phase)
 
-- [ ] A\* shortest path on the road graph
-- [ ] Weighted random walk with route preferences and avoiding recent roads
-- [ ] Lazy route extension and the final-leg commit
-- [ ] Speed controller and arrival slowdown curve
-- [ ] Re-planning when too far ahead or behind
-- [ ] Headless trip simulator that runs a whole trip in milliseconds (fake clock)
-- [ ] Tests: across 100 seeds and durations of 5, 25, 60 and 180 min, every trip parks within ±2 s, with each route preference, with random delays injected
-- [ ] Debug view animates a dot driving the route at 60× speed
+- [x] A\* shortest path on the road graph
+- [x] Weighted random walk with route preferences and avoiding recent roads
+- [x] Lazy route extension and the final-leg commit
+- [x] Speed controller and arrival slowdown curve
+- [x] Re-planning when too far ahead or behind
+- [x] Headless trip simulator that runs a whole trip in milliseconds (fake clock)
+- [x] Tests: across 100 seeds and durations of 5, 25, 60 and 180 min, every trip parks within ±2 s, with each route preference, with random delays injected
+- [x] Debug view animates a dot driving the route at 60× speed
 
 **Done when:** all pacing tests pass and the debug dot always parks on time.
 
@@ -327,6 +327,7 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 - [ ] Player car follows and stops at lights; pacing still lands on time
 - [ ] Off / light / heavy settings
 - [ ] Tests: pacing still parks within ±2 s in heavy traffic
+- [ ] Final-minute rule from Phase 2: nothing may stop the player car in the last 60 s (lights stay green for it, AI cars never block it), and stops in the last 2.5 min are kept short. Pacing can absorb any delay before that, but not a long stop at the very end without speeding.
 
 **Done when:** heavy traffic looks believable and arrival is still exact.
 
