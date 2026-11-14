@@ -61,22 +61,35 @@ export interface CityMesh {
   group: THREE.Group;
   /** 0 (day) to 1 (night): lit windows, streetlights. */
   setNight(night: number): void;
+  /** 0 (dry) to 1 (soaked): darker, shinier roads and ground. */
+  setWet(wet: number): void;
   dispose(): void;
 }
+
+/** How much darker soaked surfaces get (wet asphalt and grass absorb more light). */
+const WET_DARKEN = 0.35;
 
 export function buildCityMesh(city: City): CityMesh {
   const group = new THREE.Group();
   group.name = 'city';
 
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(6000, 6000),
-    new THREE.MeshLambertMaterial({ color: GROUND_COLOR }),
-  );
+  const groundMaterial = new THREE.MeshLambertMaterial({ color: GROUND_COLOR });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), groundMaterial);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   group.add(ground);
 
   const roads = roadSurfaces(city);
+  // Roads get a material with a shine (specular highlight) that's off when dry, so
+  // rain can make them glint under headlights and the low sun without extra passes.
+  const roadMaterial = new THREE.MeshPhongMaterial({
+    vertexColors: true,
+    side: THREE.DoubleSide,
+    specular: '#000000',
+    shininess: 30,
+  });
+  (roads.material as THREE.Material).dispose();
+  roads.material = roadMaterial;
   const markings = laneMarkings(city);
   roads.receiveShadow = true;
   markings.receiveShadow = true;
@@ -89,6 +102,13 @@ export function buildCityMesh(city: City): CityMesh {
     setNight(night) {
       buildings.setNight(night);
       props.setNight(night);
+    },
+    setWet(wet) {
+      roadMaterial.color.setScalar(1 - WET_DARKEN * wet);
+      roadMaterial.specular.setScalar(0.45 * wet);
+      roadMaterial.shininess = 30 + 50 * wet;
+      groundMaterial.color.set(GROUND_COLOR).multiplyScalar(1 - 0.5 * WET_DARKEN * wet);
+      props.setWet(wet);
     },
     dispose() {
       props.dispose();

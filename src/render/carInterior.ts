@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import type { TurnSignal } from '../sim/vehicle/signals';
+import { blinkerLit, type TurnSignal } from '../sim/vehicle/signals';
 
 /**
  * A simple low-poly car built from basic shapes, in the car's own coordinates:
@@ -14,8 +14,6 @@ export const DRIVER_HEAD = new THREE.Vector3(-0.37, 1.24, 0.2);
 const TRIM = '#2b2e35';
 const DASH = '#383c45';
 const BODY = '#4f6d86';
-/** Indicators blink about 85 times a minute, like a real car. */
-const BLINK_PERIOD = 0.7;
 const ARROW_ON = new THREE.Color('#3ddc62');
 const ARROW_OFF = new THREE.Color('#1f3a26');
 
@@ -157,7 +155,7 @@ export function buildCar(): Car {
       gauge.update(kmh);
     },
     setSignal(signal, time) {
-      const on = signal !== null && time % BLINK_PERIOD < BLINK_PERIOD * 0.55;
+      const on = signal !== null && blinkerLit(time);
       arrowColor(leftArrow).copy(on && signal === 'left' ? ARROW_ON : ARROW_OFF);
       arrowColor(rightArrow).copy(on && signal === 'right' ? ARROW_ON : ARROW_OFF);
     },

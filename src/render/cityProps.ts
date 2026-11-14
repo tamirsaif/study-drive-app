@@ -18,6 +18,8 @@ const CAR_COLORS = ['#b8c4d3', '#2f3a4a', '#9c2f2f', '#e6e1d6', '#3e6d8e', '#586
 export interface CityProps {
   group: THREE.Group;
   setNight(night: number): void;
+  /** 0 (dry) to 1 (soaked): wet ground mirrors the lamps, so their pools look brighter. */
+  setWet(wet: number): void;
   dispose(): void;
 }
 
@@ -156,12 +158,22 @@ export function buildCityProps(city: City): CityProps {
     finish(group, [bodies, cabins], true);
   }
 
+  const lightState = { night: 0, wet: 0 };
+  const updateLights = (): void => {
+    lampMaterial.emissiveIntensity = lightState.night * 1.3;
+    poolMaterial.opacity = lightState.night * 0.16 * (1 + 0.7 * lightState.wet);
+    for (const p of pools) p.visible = lightState.night > 0.05;
+  };
+
   return {
     group,
     setNight(night) {
-      lampMaterial.emissiveIntensity = night * 1.3;
-      poolMaterial.opacity = night * 0.16;
-      for (const p of pools) p.visible = night > 0.05;
+      lightState.night = night;
+      updateLights();
+    },
+    setWet(wet) {
+      lightState.wet = wet;
+      updateLights();
     },
     dispose() {
       // Geometries and materials are shared between chunks: dispose each once.

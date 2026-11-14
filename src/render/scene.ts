@@ -4,19 +4,24 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { occupiedSpots } from '../sim/city/props';
+import { createRng } from '../sim/rng';
 import type { ParkingSpot } from '../sim/roads/types';
 import type { Trip } from '../sim/trip/trip';
 import { poseAt, steeringWheelAngle } from '../sim/vehicle/pose';
 import { turnSignalAt } from '../sim/vehicle/signals';
-import type { TimeOfDay } from '../state/persistence';
+import { wiperAngle } from '../sim/weather/wipers';
+import type { Settings } from '../state/persistence';
 import type { Session } from '../state/session';
 import { driveStore } from '../state/store';
 import { DriverCamera } from './camera';
 import { buildCar, type Car } from './carInterior';
 import { buildCityMesh, type CityMesh } from './cityMesh';
 import { toWorld, yawFromHeading } from './coords';
-import { LIGHTING, SkyDome, sunDirection, type LightingPreset } from './environment';
+import { SKY_RADIUS, SkyDome, sunDirection, type LightingPreset } from './environment';
 import { GpsScreen } from './gpsScreen';
+import { Rain } from './rain';
+import { environmentFor, type Environment } from './weather';
+import { WindshieldView } from './windshield';
 
 /** High-DPI screens would otherwise render up to 4× the pixels (see performance budget). */
 const MAX_PIXEL_RATIO = 1.5;
@@ -69,7 +74,12 @@ export class SceneRenderer {
   private readonly headlights = new THREE.SpotLight('#fff4dc', 0, 90, 0.5, 0.55, 1);
   private readonly composer: EffectComposer;
   private readonly bloom: UnrealBloomPass;
-  private preset: LightingPreset = LIGHTING.afternoon;
+  private readonly rain = new Rain(createRng('rain'));
+  private readonly windshield = new WindshieldView(createRng('windshield'));
+  /** The car's velocity (m/s), for the slant of the rain. */
+  private readonly velocity = new THREE.Vector3();
+  private env: Environment = environmentFor('afternoon', 'clear');
+  private preset: LightingPreset = this.env.lighting;
   private unsubscribe: () => void = () => undefined;
   private stats: { begin(): void; end(): void; dom: HTMLElement } | null = null;
   private disposed = false;
@@ -118,13 +128,13 @@ export class SceneRenderer {
     // The GPS sits on top of the dash, in the middle, turned slightly toward the driver.
     this.gps.mesh.position.set(0.05, 0.985, -0.62);
     this.gps.mesh.rotation.set(-0.3, -0.25, 0, 'YXZ');
-    this.car.cabin.add(this.gps.mesh);
+    this.car.cabin.add(this.gps.mesh, this.windshield.group);
     // Headlights: a single spotlight, switched on by the night setting.
     this.headlights.position.set(0, 0.8, -2.4);
     this.headlights.target.position.set(0, 0, -30);
     this.car.group.add(this.headlights, this.headlights.target);
     this.car.group.rotation.order = 'YXZ';
-    this.scene.add(this.city.group, this.car.group);
+    this.scene.add(this.city.group, this.car.group, this.rain.mesh);
     this.view = new DriverCamera(canvas);
     if (mode === 'preview') this.showOutside(true);
 
@@ -135,12 +145,15 @@ export class SceneRenderer {
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
 
-    this.applyLighting(session.store.getState().settings.timeOfDay);
-    // On the setup screen, changing the time of day updates the preview straight away.
+    this.applyEnvironment(session.store.getState().settings);
+    // On the setup screen, changing the time of day or weather updates the preview
+    // straight away. During a trip both stay fixed.
     if (mode === 'preview') {
       this.unsubscribe = session.store.subscribe((state, previous) => {
-        if (state.settings.timeOfDay !== previous.settings.timeOfDay) {
-          this.applyLighting(state.settings.timeOfDay);
+        const now = state.settings;
+        const before = previous.settings;
+        if (now.timeOfDay !== before.timeOfDay || now.weather !== before.weather) {
+          this.applyEnvironment(now);
         }
       });
     }
@@ -174,6 +187,8 @@ export class SceneRenderer {
     this.car.dispose();
     this.gps.dispose();
     this.sky.dispose();
+    this.rain.dispose();
+    this.windshield.dispose();
     this.composer.dispose();
     this.renderer.dispose();
   }
@@ -188,8 +203,9 @@ export class SceneRenderer {
     if (this.trip) this.drawDrive(now, dt, this.trip);
     else this.drawPreview(now);
     this.followWithSun();
-    // The sky dome always surrounds the camera.
+    // The sky dome and the rain always surround the camera.
     this.sky.mesh.position.copy(this.view.camera.position);
+    this.rain.update(now / 1000, this.view.camera.position, this.velocity);
     // Bloom costs extra work, so it's only switched on when the preset uses it.
     if (this.preset.bloomStrength > 0) this.composer.render();
     else this.renderer.render(this.scene, this.view.camera);
@@ -201,9 +217,14 @@ export class SceneRenderer {
     }
   };
 
-  /** Applies a time-of-day preset: sky, sun, ambient light, fog, glow and bloom. */
-  private applyLighting(timeOfDay: TimeOfDay): void {
-    const p = LIGHTING[timeOfDay];
+  /**
+   * Applies the time of day and weather: sky, sun, ambient light, fog, glow, bloom,
+   * shadows, rain, wet roads and how far the camera sees.
+   */
+  private applyEnvironment({ timeOfDay, weather }: Pick<Settings, 'timeOfDay' | 'weather'>): void {
+    const env = environmentFor(timeOfDay, weather);
+    const p = env.lighting;
+    this.env = env;
     this.preset = p;
     this.sky.apply(p);
     this.sun.color.set(p.sunColor);
@@ -219,6 +240,20 @@ export class SceneRenderer {
     this.headlights.intensity = p.night * 30;
     this.bloom.strength = p.bloomStrength;
     this.bloom.threshold = p.bloomThreshold;
+    // Overcast: no crisp sun shadows, which also skips the shadow pass entirely.
+    this.sun.castShadow = env.shadows;
+    this.city.setWet(env.wet);
+    this.rain.setAmount(env.rain, this.ambientBrightness());
+    // Don't draw what the fog hides anyway; the sky dome shrinks to stay in range.
+    const camera = this.view.camera;
+    camera.far = env.viewDistance;
+    camera.updateProjectionMatrix();
+    this.sky.mesh.scale.setScalar(Math.min(1, (env.viewDistance * 0.9) / SKY_RADIUS));
+  }
+
+  /** Roughly how lit the world is, 0.4 (night) to 1 (day), for rain and drops. */
+  private ambientBrightness(): number {
+    return 1 - 0.6 * this.preset.night;
   }
 
   /** Keeps the sun (and its shadow area) centred on the car. */
@@ -251,6 +286,15 @@ export class SceneRenderer {
     const timeLeft = Math.max(0, trip.duration - t);
     this.gps.update(now, trip.route, s, pose.heading, timeLeft, trip.phase !== 'cruising');
     this.view.update(dt, this.car.group, pose, this.accel);
+    // Forward is the car's −z axis.
+    const speed = trip.phase === 'parked' ? 0 : trip.speed;
+    this.car.group.getWorldDirection(this.velocity).multiplyScalar(-speed);
+    this.windshield.update(
+      dt,
+      this.env.rain,
+      wiperAngle(now / 1000, this.env.wipers),
+      this.ambientBrightness(),
+    );
 
     if (now - this.lastStatusMs > STATUS_INTERVAL) {
       this.lastStatusMs = now;

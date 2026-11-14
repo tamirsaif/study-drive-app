@@ -313,8 +313,8 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 
 ### Phase 6: Weather and audio
 
-- [ ] Rain particles, wet roads, windshield droplets and wipers
-- [ ] Fog preset
+- [x] Rain particles, wet roads, windshield droplets and wipers
+- [x] Fog preset
 - [ ] Ambience: engine, road, rain, wipers, signal click
 - [ ] Radio with 2–3 stations, credits file, volume mixer
 

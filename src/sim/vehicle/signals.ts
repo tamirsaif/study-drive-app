@@ -33,3 +33,18 @@ export function turnSignalAt(route: Route, s: number): TurnSignal {
   }
   return null;
 }
+
+/** Indicators blink about 85 times a minute, like a real car (s per on+off cycle). */
+export const BLINK_PERIOD = 0.7;
+/** Share of each cycle the lamp is lit. */
+const BLINK_ON_SHARE = 0.55;
+
+/**
+ * Whether the indicator lamp is lit at `time` (s, any steady clock). The dashboard
+ * arrow uses it now, and the clicking sound will later, so they can't drift apart.
+ */
+export function blinkerLit(time: number): boolean {
+  return mod(time, BLINK_PERIOD) < BLINK_PERIOD * BLINK_ON_SHARE;
+}
+
+const mod = (a: number, n: number): number => ((a % n) + n) % n;

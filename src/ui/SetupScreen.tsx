@@ -4,6 +4,7 @@ import { formatDuration } from '../lib/format';
 import type { RoutePreference } from '../sim/routing/randomWalk';
 import {
   type TimeOfDay,
+  type Weather,
   MAX_MINUTES,
   MIN_MINUTES,
   RADIO,
@@ -112,20 +113,18 @@ export function SetupScreen({ session }: { session: Session }) {
 
         <section className="later">
           <SoonSelect label="Traffic" value={settings.traffic} options={TRAFFIC} />
-          <SoonSelect label="Weather" value={settings.weather} options={WEATHER} />
-          <label className="setting">
-            <span>Time of day</span>
-            <select
-              value={settings.timeOfDay}
-              onChange={(e) => session.updateSettings({ timeOfDay: e.target.value as TimeOfDay })}
-            >
-              {TIME_OF_DAY.map((o) => (
-                <option key={o} value={o}>
-                  {LABELS[o] ?? o}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Select
+            label="Weather"
+            value={settings.weather}
+            options={WEATHER}
+            onChange={(weather: Weather) => session.updateSettings({ weather })}
+          />
+          <Select
+            label="Time of day"
+            value={settings.timeOfDay}
+            options={TIME_OF_DAY}
+            onChange={(timeOfDay: TimeOfDay) => session.updateSettings({ timeOfDay })}
+          />
           <SoonSelect label="Radio" value={settings.radio} options={RADIO} />
         </section>
 
@@ -140,6 +139,32 @@ export function SetupScreen({ session }: { session: Session }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** A drop-down setting; the preview behind the screen updates as it changes. */
+function Select<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly T[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <label className="setting">
+      <span>{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value as T)}>
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {LABELS[o] ?? o}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 

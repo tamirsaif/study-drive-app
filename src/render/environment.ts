@@ -106,6 +106,9 @@ export function sunDirection(preset: LightingPreset): THREE.Vector3 {
   return new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
 }
 
+/** Radius of the sky dome's sphere (m). */
+export const SKY_RADIUS = 1200;
+
 /**
  * A big sphere around the camera with a vertical gradient and a soft sun glow.
  * Drawn behind everything and unaffected by fog.
@@ -146,7 +149,7 @@ export class SkyDome {
           #include <colorspace_fragment>
         }`,
     });
-    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 16), material);
+    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(SKY_RADIUS, 32, 16), material);
     this.mesh.renderOrder = -1;
     this.mesh.frustumCulled = false;
   }
