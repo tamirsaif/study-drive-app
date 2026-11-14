@@ -1,4 +1,5 @@
 import type { City } from '../city/generateCity';
+import { occupiedSpots } from '../city/props';
 import { at } from '../geometry';
 import type { ParkingSpot } from '../roads/types';
 import type { Rng } from '../rng';
@@ -45,8 +46,10 @@ export class RoutePlanner {
     this.speeds = speedsFor(city);
     this.recent = new RecentStreets(city.graph.edges);
     this.allowed = filterFor(city, preference);
-    // Lots need proper driveway paths (Phase 3), so trips use curb spots for now.
-    this.curbSpots = city.parking.filter((s) => s.kind === 'curb');
+    // Lots need proper driveway paths, so trips use curb spots, and only free ones:
+    // spots with a parked car in them are never a start or a destination.
+    const taken = occupiedSpots(city.props);
+    this.curbSpots = city.parking.filter((s) => s.kind === 'curb' && !taken.has(s.id));
   }
 
   /** Picks a random curb spot to start from and pulls out of it. */

@@ -3,6 +3,7 @@ import { useStore } from 'zustand';
 import { formatDuration } from '../lib/format';
 import type { RoutePreference } from '../sim/routing/randomWalk';
 import {
+  type TimeOfDay,
   MAX_MINUTES,
   MIN_MINUTES,
   RADIO,
@@ -112,7 +113,19 @@ export function SetupScreen({ session }: { session: Session }) {
         <section className="later">
           <SoonSelect label="Traffic" value={settings.traffic} options={TRAFFIC} />
           <SoonSelect label="Weather" value={settings.weather} options={WEATHER} />
-          <SoonSelect label="Time of day" value={settings.timeOfDay} options={TIME_OF_DAY} />
+          <label className="setting">
+            <span>Time of day</span>
+            <select
+              value={settings.timeOfDay}
+              onChange={(e) => session.updateSettings({ timeOfDay: e.target.value as TimeOfDay })}
+            >
+              {TIME_OF_DAY.map((o) => (
+                <option key={o} value={o}>
+                  {LABELS[o] ?? o}
+                </option>
+              ))}
+            </select>
+          </label>
           <SoonSelect label="Radio" value={settings.radio} options={RADIO} />
         </section>
 

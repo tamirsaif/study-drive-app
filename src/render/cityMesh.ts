@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { City } from '../sim/city/generateCity';
 import type { District } from '../sim/city/districts';
+import type { City } from '../sim/city/generateCity';
 import {
   distance,
   offsetPolyline,
@@ -9,14 +9,18 @@ import {
   type Polyline,
   type Rect,
 } from '../sim/geometry';
+import { bridgeHeight } from '../sim/roads/bridges';
 import { halfWidth, LANE_WIDTH, SIDEWALK_WIDTH } from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
+import { createBuildingMaterial } from './buildingMaterial';
+import { buildCityProps } from './cityProps';
 import { toWorld } from './coords';
 
 /**
- * Builds the grey-box city from the simulation's layout. Everything is merged so the
- * whole city is a handful of draw calls: one mesh for all road surfaces, one for all
- * lane markings, and one instanced mesh each for sidewalks, lot surfaces and buildings.
+ * Builds the 3D city from the simulation's layout. Everything is merged or instanced
+ * so the whole city is a small number of draw calls: one mesh for all road surfaces,
+ * one for all markings, and one instanced mesh per kind of object (sidewalks,
+ * buildings, towers, roofs, trees, lights, parked cars, bridge pillars).
  */
 
 const ROAD_COLORS: Record<RoadType, string> = {
@@ -26,11 +30,12 @@ const ROAD_COLORS: Record<RoadType, string> = {
   ramp: '#54575f',
 };
 const BUILDING_COLORS: Record<District, string> = {
-  downtown: '#9aa4b8',
+  downtown: '#a7b1c4',
   commercial: '#d9b98c',
-  residential: '#d6c6a6',
-  suburban: '#ebe0cc',
+  residential: '#d8c3a0',
+  suburban: '#efe4cf',
 };
+const ROOF_COLORS = ['#9a5b4b', '#6d5a50', '#5b6573', '#8a6a4a'];
 const GROUND_COLOR = '#8ea878';
 const SIDEWALK_COLOR = '#c9c7c0';
 const LOT_COLORS = { buildings: '#bdb7a8', park: '#6fa85a', parkingLot: '#62656c' } as const;
@@ -39,13 +44,23 @@ const LOT_COLORS = { buildings: '#bdb7a8', park: '#6fa85a', parkingLot: '#62656c
 const Y = { ground: 0, patch: 0.015, road: 0.02, turn: 0.025, marking: 0.04 } as const;
 const SIDEWALK_HEIGHT = 0.15;
 const LOT_SURFACE = 0.02;
+const BUILDING_BASE = SIDEWALK_HEIGHT + LOT_SURFACE;
 
 const DASH = 3;
 const DASH_GAP = 6;
 const MARK_HALF_WIDTH = 0.07;
+/** Zebra crossings: stripe width, gap, and how far before the junction they sit (m). */
+const ZEBRA_STRIPE = 0.5;
+const ZEBRA_GAP = 0.6;
+const ZEBRA_FROM_END = 1;
+const ZEBRA_LENGTH = 3;
+/** Bridge pillars every this many meters where the deck is high enough. */
+const PILLAR_SPACING = 18;
 
 export interface CityMesh {
   group: THREE.Group;
+  /** 0 (day) to 1 (night): lit windows, streetlights. */
+  setNight(night: number): void;
   dispose(): void;
 }
 
@@ -58,14 +73,25 @@ export function buildCityMesh(city: City): CityMesh {
     new THREE.MeshLambertMaterial({ color: GROUND_COLOR }),
   );
   ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
   group.add(ground);
 
-  group.add(roadSurfaces(city), laneMarkings(city));
-  group.add(blockSlabs(city), buildingBoxes(city));
+  const roads = roadSurfaces(city);
+  const markings = laneMarkings(city);
+  roads.receiveShadow = true;
+  markings.receiveShadow = true;
+  const buildings = buildingMeshes(city);
+  const props = buildCityProps(city);
+  group.add(roads, markings, blockSlabs(city), bridgePillars(city), buildings.group, props.group);
 
   return {
     group,
+    setNight(night) {
+      buildings.setNight(night);
+      props.setNight(night);
+    },
     dispose() {
+      props.dispose();
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
@@ -85,19 +111,39 @@ class FlatMesh {
   /**
    * A strip along `line` between two sideways offsets (positive = right of travel).
    * Triangles are wound counter-clockwise seen from above, so they face up.
+   * `lift` gives extra height at a distance along the line (for bridges).
    */
-  ribbon(line: Polyline, inner: number, outer: number, y: number, color: string): void {
+  ribbon(
+    line: Polyline,
+    inner: number,
+    outer: number,
+    y: number,
+    color: string,
+    lift?: (d: number) => number,
+  ): void {
     const left = offsetPolyline(line, inner);
     const right = offsetPolyline(line, outer);
     this.color.set(color);
+    // Distance along the line at each point, for the lift.
+    const along: number[] = [0];
+    for (let i = 1; i < line.length; i++) {
+      along.push(
+        (along[i - 1] as number) + distance(line[i - 1] as Polyline[0], line[i] as Polyline[0]),
+      );
+    }
+    const h = (i: number): number => y + (lift ? lift(along[i] ?? 0) : 0);
     for (let i = 1; i < left.length; i++) {
       const a = left[i - 1];
       const b = left[i];
       const c = right[i];
       const d = right[i - 1];
       if (!a || !b || !c || !d) continue;
-      this.triangle([a, d, c], y);
-      this.triangle([a, c, b], y);
+      this.vertex(a, h(i - 1));
+      this.vertex(d, h(i - 1));
+      this.vertex(c, h(i));
+      this.vertex(a, h(i - 1));
+      this.vertex(c, h(i));
+      this.vertex(b, h(i));
     }
   }
 
@@ -108,15 +154,12 @@ class FlatMesh {
     const b = { x: r.maxX, y: r.maxY };
     const c = { x: r.maxX, y: r.minY };
     const d = { x: r.minX, y: r.minY };
-    this.triangle([a, d, c], y);
-    this.triangle([a, c, b], y);
+    for (const p of [a, d, c, a, c, b]) this.vertex(p, y);
   }
 
-  private triangle(points: Array<{ x: number; y: number }>, y: number): void {
-    for (const p of points) {
-      this.positions.push(...toWorld(p, y));
-      this.colors.push(this.color.r, this.color.g, this.color.b);
-    }
+  private vertex(p: { x: number; y: number }, height: number): void {
+    this.positions.push(...toWorld(p, height));
+    this.colors.push(this.color.r, this.color.g, this.color.b);
   }
 
   build(): THREE.Mesh {
@@ -124,13 +167,18 @@ class FlatMesh {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
     geometry.computeVertexNormals();
-    return new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    // Bridge decks are seen from below too, so draw both sides.
+    return new THREE.Mesh(
+      geometry,
+      new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+    );
   }
 }
 
 /**
  * Road surfaces: each direction of a street covers its own half (centerline to curb),
  * each turn curve covers a lane, and a square patch fills each grid intersection.
+ * Elevated ramps rise and fall along the same height profile the car follows.
  */
 function roadSurfaces(city: City): THREE.Mesh {
   const mesh = new FlatMesh();
@@ -160,8 +208,17 @@ function roadSurfaces(city: City): THREE.Mesh {
 
   for (const edge of edges) {
     const hw = halfWidth(edge.type);
-    if (edge.type === 'ramp') mesh.ribbon(edge.centerline, -hw, hw, Y.road, ROAD_COLORS.ramp);
-    else mesh.ribbon(edge.centerline, 0, hw, Y.road, ROAD_COLORS[edge.type]);
+    const lift = edge.elevated ? (d: number) => bridgeHeight(d, edge.length) : undefined;
+    if (edge.type === 'ramp') {
+      mesh.ribbon(edge.centerline, -hw, hw, Y.road, ROAD_COLORS.ramp, lift);
+      // A darker side skirt so bridges read as solid decks.
+      if (lift) {
+        mesh.ribbon(edge.centerline, -hw - 0.3, -hw, Y.road + 0.6, '#3d4048', lift);
+        mesh.ribbon(edge.centerline, hw, hw + 0.3, Y.road + 0.6, '#3d4048', lift);
+      }
+    } else {
+      mesh.ribbon(edge.centerline, 0, hw, Y.road, ROAD_COLORS[edge.type]);
+    }
   }
 
   const halfLane = LANE_WIDTH / 2 + 0.3;
@@ -172,16 +229,41 @@ function roadSurfaces(city: City): THREE.Mesh {
   return mesh.build();
 }
 
-/** Dashed yellow centre lines on two-way streets and dashed white lines between lanes. */
+/**
+ * Markings: dashed yellow centre lines on two-way streets, dashed white lines between
+ * lanes, and zebra crossings where streets meet at an intersection.
+ */
 function laneMarkings(city: City): THREE.Mesh {
   const mesh = new FlatMesh();
-  for (const edge of city.graph.edges) {
+  const { edges, nodes } = city.graph;
+  for (const edge of edges) {
     if (edge.twin !== null && edge.id < edge.twin) {
       dashes(mesh, edge.centerline, 0, '#e8c547');
     }
     for (let i = 1; i < edge.lanes; i++) {
       const between = ((edge.laneOffsets[i - 1] ?? 0) + (edge.laneOffsets[i] ?? 0)) / 2;
       dashes(mesh, edge.centerline, between, '#f2f2f2');
+    }
+    // Zebra crossing across this direction's half, just before an intersection.
+    if (edge.twin !== null && nodes[edge.to]?.kind === 'intersection') {
+      const L = polylineLength(edge.centerline);
+      const piece = slicePolyline(
+        edge.centerline,
+        L - ZEBRA_FROM_END - ZEBRA_LENGTH,
+        L - ZEBRA_FROM_END,
+      );
+      const hw = halfWidth(edge.type) - 0.4;
+      for (let o = 0.3; o + ZEBRA_STRIPE <= hw; o += ZEBRA_STRIPE + ZEBRA_GAP) {
+        mesh.ribbon(piece, o, o + ZEBRA_STRIPE, Y.marking, '#eeeeea');
+      }
+      // The twin's half is drawn from the twin's own start at the same intersection.
+      const twin = edges[edge.twin];
+      if (twin) {
+        const start = slicePolyline(twin.centerline, ZEBRA_FROM_END, ZEBRA_FROM_END + ZEBRA_LENGTH);
+        for (let o = 0.3; o + ZEBRA_STRIPE <= hw; o += ZEBRA_STRIPE + ZEBRA_GAP) {
+          mesh.ribbon(start, o, o + ZEBRA_STRIPE, Y.marking, '#eeeeea');
+        }
+      }
     }
   }
   return mesh.build();
@@ -213,30 +295,143 @@ function blockSlabs(city: City): THREE.Group {
     };
     sidewalks.setMatrixAt(i, boxMatrix(matrix, outer, 0, SIDEWALK_HEIGHT));
     sidewalks.setColorAt(i, color.set(SIDEWALK_COLOR));
-    lots.setMatrixAt(i, boxMatrix(matrix, r, SIDEWALK_HEIGHT, SIDEWALK_HEIGHT + LOT_SURFACE));
+    lots.setMatrixAt(i, boxMatrix(matrix, r, SIDEWALK_HEIGHT, BUILDING_BASE));
     lots.setColorAt(i, color.set(LOT_COLORS[block.use]));
   });
+  sidewalks.receiveShadow = true;
+  lots.receiveShadow = true;
   const group = new THREE.Group();
   group.add(sidewalks, lots);
   return group;
 }
 
-/** Every building as one instanced box, coloured by district with slight variation. */
-function buildingBoxes(city: City): THREE.InstancedMesh {
-  const mesh = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshLambertMaterial(),
-    city.buildings.length,
+/**
+ * Buildings: walls with windows (see buildingMaterial), a slimmer upper tower on some
+ * downtown buildings, pitched roofs on houses, and small boxes on flat roofs.
+ */
+function buildingMeshes(city: City): { group: THREE.Group; setNight(night: number): void } {
+  const walls = createBuildingMaterial(BUILDING_BASE);
+  const list = city.buildings;
+  const towers = list.filter((b) => b.tower !== null);
+  const houses = list.filter((b) => b.roof === 'gable');
+  const units = list.flatMap((b) => b.roofUnits.map((r) => ({ rect: r, top: topOf(b) })));
+
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const main = new THREE.InstancedMesh(box, walls.material, list.length);
+  const upper = new THREE.InstancedMesh(box, walls.material, Math.max(1, towers.length));
+  upper.count = towers.length;
+  const roofBoxes = new THREE.InstancedMesh(
+    box,
+    new THREE.MeshLambertMaterial({ color: '#8d8f94' }),
+    Math.max(1, units.length),
   );
+  roofBoxes.count = units.length;
+  const gables = new THREE.InstancedMesh(
+    gableGeometry(),
+    new THREE.MeshLambertMaterial({ flatShading: true }),
+    Math.max(1, houses.length),
+  );
+  gables.count = houses.length;
+
   const matrix = new THREE.Matrix4();
   const color = new THREE.Color();
-  city.buildings.forEach((b, i) => {
-    const base = SIDEWALK_HEIGHT + LOT_SURFACE;
-    mesh.setMatrixAt(i, boxMatrix(matrix, b.footprint, base, base + b.height));
+  const tint = (b: (typeof list)[number]) =>
     color.set(BUILDING_COLORS[b.district]).offsetHSL(0, 0, (b.shade - 0.5) * 0.12);
-    mesh.setColorAt(i, color);
+  list.forEach((b, i) => {
+    main.setMatrixAt(i, boxMatrix(matrix, b.footprint, BUILDING_BASE, BUILDING_BASE + b.height));
+    main.setColorAt(i, tint(b));
   });
-  return mesh;
+  towers.forEach((b, i) => {
+    const t = b.tower as NonNullable<typeof b.tower>;
+    const base = BUILDING_BASE + b.height;
+    upper.setMatrixAt(i, boxMatrix(matrix, t.footprint, base, base + t.height));
+    upper.setColorAt(i, tint(b));
+  });
+  units.forEach(({ rect, top }, i) => {
+    roofBoxes.setMatrixAt(i, boxMatrix(matrix, rect, top, top + 1.6 + ((i * 7) % 5) * 0.3));
+  });
+  houses.forEach((b, i) => {
+    const f = b.footprint;
+    const w = f.maxX - f.minX;
+    const d = f.maxY - f.minY;
+    const [x, , z] = toWorld({ x: (f.minX + f.maxX) / 2, y: (f.minY + f.maxY) / 2 });
+    // The ridge runs along the longer side.
+    const alongX = w >= d;
+    matrix.compose(
+      new THREE.Vector3(x, BUILDING_BASE + b.height, z),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), alongX ? 0 : Math.PI / 2),
+      new THREE.Vector3(
+        alongX ? w + 0.6 : d + 0.6,
+        Math.min(w, d) * 0.35,
+        alongX ? d + 0.6 : w + 0.6,
+      ),
+    );
+    gables.setMatrixAt(i, matrix);
+    gables.setColorAt(
+      i,
+      color.set(ROOF_COLORS[Math.floor(b.shade * ROOF_COLORS.length)] ?? '#8a6a4a'),
+    );
+  });
+
+  const group = new THREE.Group();
+  for (const mesh of [main, upper, roofBoxes, gables]) {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return { group, setNight: (night) => walls.setNight(night) };
+}
+
+/** Height of the highest flat roof of a building (where roof units sit). */
+function topOf(b: City['buildings'][number]): number {
+  return BUILDING_BASE + b.height + (b.tower?.height ?? 0);
+}
+
+/** A unit triangular prism: 1 wide (x), 1 tall, 1 deep (z), ridge along x. */
+function gableGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.5, 0);
+  shape.lineTo(0.5, 0);
+  shape.lineTo(0, 1);
+  shape.closePath();
+  // Extrude the triangle along z, then turn it so the ridge runs along x.
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false });
+  geometry.translate(0, 0, -0.5);
+  geometry.rotateY(Math.PI / 2);
+  return geometry;
+}
+
+/** Concrete pillars under the high parts of every bridge. */
+function bridgePillars(city: City): THREE.InstancedMesh {
+  const spots: Array<{ x: number; z: number; h: number }> = [];
+  for (const edge of city.graph.edges) {
+    if (!edge.elevated) continue;
+    for (let d = PILLAR_SPACING; d < edge.length - PILLAR_SPACING / 2; d += PILLAR_SPACING) {
+      const h = bridgeHeight(d, edge.length);
+      if (h < 2.5) continue;
+      const p = slicePolyline(edge.centerline, d, d + 0.01)[0];
+      if (!p) continue;
+      const [x, , z] = toWorld(p);
+      spots.push({ x, z, h });
+    }
+  }
+  const pillars = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1.1, 1, 1.1),
+    new THREE.MeshLambertMaterial({ color: '#a4a29c' }),
+    Math.max(1, spots.length),
+  );
+  pillars.count = spots.length;
+  const matrix = new THREE.Matrix4();
+  spots.forEach(({ x, z, h }, i) => {
+    matrix.compose(
+      new THREE.Vector3(x, h / 2, z),
+      new THREE.Quaternion(),
+      new THREE.Vector3(1, h, 1),
+    );
+    pillars.setMatrixAt(i, matrix);
+  });
+  pillars.castShadow = true;
+  return pillars;
 }
 
 /** Matrix that turns a unit cube into a box over `r` from height y0 to y1. */

@@ -303,11 +303,11 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 
 ### Phase 5: Art pass
 
-- [ ] Replace grey boxes with Kenney low-poly roads, buildings, props and car models
-- [ ] Improved interior model
-- [ ] Sky, sun, lighting and fog presets for each time of day
-- [ ] Night: lit windows, streetlights, headlights, soft bloom
-- [ ] Instancing and chunk hiding so performance stays on budget
+- [x] Replace grey boxes with low-poly buildings, props and parked cars (built in code instead of Kenney models; see Phase 5 notes in the commit)
+- [x] Improved interior model
+- [x] Sky, sun, lighting and fog presets for each time of day
+- [x] Night: lit windows, streetlights, headlights, soft bloom
+- [x] Instancing and chunk hiding so performance stays on budget (day: 60 fps, 85 draw calls, 290k triangles; bloom cost at sunset/night still to be measured in Phase 8)
 
 **Done when:** a screenshot looks good enough to post.
 

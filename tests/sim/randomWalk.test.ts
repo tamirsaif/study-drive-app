@@ -53,10 +53,14 @@ describe('random walk', () => {
     }
   });
 
-  it('spends more of the drive on the highway when preferring highways', () => {
-    const normal = highwayShare(walk('normal', 4, 3000));
-    const prefer = highwayShare(walk('preferHighways', 4, 3000));
-    expect(prefer).toBeGreaterThan(normal * 1.5);
-    expect(prefer).toBeGreaterThan(0.3);
+  it('spends much more of the drive on the highway when preferring highways', () => {
+    // Averaged over several walks, so one lucky route can't decide it.
+    const average = (preference: RoutePreference): number =>
+      [4, 5, 6, 7, 8].reduce((sum, seed) => sum + highwayShare(walk(preference, seed, 3000)), 0) /
+      5;
+    const normal = average('normal');
+    const prefer = average('preferHighways');
+    expect(prefer).toBeGreaterThan(normal * 2);
+    expect(prefer).toBeGreaterThan(0.4);
   });
 });

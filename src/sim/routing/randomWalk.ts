@@ -14,15 +14,17 @@ export const ROUTE_PREFERENCES: readonly RoutePreference[] = [
 
 /** How strongly each road type is preferred, per route preference. */
 const TYPE_WEIGHTS: Record<RoutePreference, Record<RoadType, number>> = {
-  normal: { local: 1, arterial: 1.4, highway: 1, ramp: 0.6 },
+  // Normal: an occasional highway stretch; exits are taken readily.
+  normal: { local: 1, arterial: 1.4, highway: 1, ramp: 1.5 },
   avoidHighways: { local: 1, arterial: 1.4, highway: 0, ramp: 0 },
-  preferHighways: { local: 0.7, arterial: 1.5, highway: 3, ramp: 0.3 },
+  // Prefer highways: seek out interchanges and rarely leave the highway.
+  preferHighways: { local: 0.7, arterial: 1.5, highway: 3, ramp: 0.1 },
 };
 /** Extra weight for the short road out to a highway interchange. */
 const TO_HIGHWAY_WEIGHTS: Record<RoutePreference, number> = {
-  normal: 0.5,
+  normal: 0.3,
   avoidHighways: 0,
-  preferHighways: 8,
+  preferHighways: 15,
 };
 /** Going straight on is a bit more natural than turning at every corner. */
 const STRAIGHT_BONUS = 1.5;

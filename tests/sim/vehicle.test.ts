@@ -170,6 +170,19 @@ describe('buildings', () => {
     }
   });
 
+  it('keep towers and roof units on top of their building', () => {
+    const city = cityFor(1);
+    const inside = (a: { minX: number; maxX: number; minY: number; maxY: number }, b: typeof a) =>
+      a.minX >= b.minX && a.maxX <= b.maxX && a.minY >= b.minY && a.maxY <= b.maxY;
+    expect(city.buildings.some((b) => b.tower)).toBe(true);
+    for (const b of city.buildings) {
+      if (b.tower) expect(inside(b.tower.footprint, b.footprint)).toBe(true);
+      const roof = b.tower?.footprint ?? b.footprint;
+      for (const u of b.roofUnits) expect(inside(u, roof)).toBe(true);
+      expect(b.roof === 'gable').toBe(b.district === 'suburban');
+    }
+  });
+
   it('are tall downtown and low in the suburbs', () => {
     const city = cityFor(1);
     const heights = (d: string) =>

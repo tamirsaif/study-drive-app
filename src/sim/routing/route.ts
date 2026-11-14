@@ -15,6 +15,7 @@ import {
   type Vec2,
 } from '../geometry';
 import type { ParkingSpot, TurnKind } from '../roads/types';
+import { bridgeHeight } from '../roads/bridges';
 import { movementTime, type SpeedTable } from './speeds';
 
 /**
@@ -45,6 +46,8 @@ export interface RouteSegment {
   exitLane: number | null;
   /** Which way this piece turns, for the turn signal (null on plain roads). */
   turn: TurnKind | null;
+  /** A bridge: the road rises and falls along it (see bridgeHeight). */
+  elevated: boolean;
 }
 
 /** Length of the curve from a parking spot to the road and back. */
@@ -124,6 +127,15 @@ export class Route {
     return { pos, heading: headingOf(dir) };
   }
 
+  /** Height of the road surface at distance s (m): zero except on bridges. */
+  heightAt(s: number): number {
+    const i = this.indexAt(s);
+    const seg = at(this.segments, i);
+    if (!seg.elevated) return 0;
+    // Bridges are always driven end to end, so `from`/`to` span the whole edge.
+    return bridgeHeight(seg.from + (s - at(this.starts, i)), seg.to);
+  }
+
   /** Normal-pace time from the start of the route to distance s. */
   nominalTimeAt(s: number): number {
     if (this.segments.length === 0) return 0;
@@ -180,6 +192,7 @@ export function edgeSegment(
     entryLane,
     exitLane,
     turn: null,
+    elevated: edge.elevated,
   };
 }
 
@@ -198,6 +211,7 @@ export function movementSegment(city: City, speeds: SpeedTable, movementId: numb
     entryLane: m.fromLane,
     exitLane: m.toLane,
     turn: m.turn,
+    elevated: false,
   };
 }
 
@@ -244,5 +258,6 @@ function pullSegment(
     exitLane: 0,
     // Pulling out from the right-hand curb means steering left into traffic, and back.
     turn: kind === 'pullOut' ? 'left' : 'right',
+    elevated: false,
   };
 }

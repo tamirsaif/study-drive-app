@@ -14,6 +14,10 @@ export interface VehiclePose {
   curvature: number;
   /** A point a little way up the road, for the driver's glance into turns. */
   lookAhead: Vec2;
+  /** Height of the road under the car (m): above zero only on bridges. */
+  height: number;
+  /** Nose-up angle from the road's slope (radians). */
+  pitch: number;
 }
 
 /** Heading is measured between points this far behind and ahead (m). */
@@ -55,7 +59,20 @@ export function poseAt(route: Route, s: number, speed: number): VehiclePose {
       ? (2 * angleDiff(headingOf(sub(pos, a)), headingOf(sub(b, pos)))) / span
       : 0;
 
-  return { pos, heading, speed, curvature, lookAhead: at(s + LOOK_AHEAD + speed) };
+  // Slope from the road height just behind and ahead of the car.
+  const clampS = (d: number): number => Math.min(length, Math.max(0, d));
+  const h0 = route.heightAt(clampS(s - HEADING_WINDOW));
+  const h1 = route.heightAt(clampS(s + HEADING_WINDOW));
+  const run = clampS(s + HEADING_WINDOW) - clampS(s - HEADING_WINDOW);
+  return {
+    pos,
+    heading,
+    speed,
+    curvature,
+    lookAhead: at(s + LOOK_AHEAD + speed),
+    height: route.heightAt(clampS(s)),
+    pitch: run > 0 ? Math.atan2(h1 - h0, run) : 0,
+  };
 }
 
 /**

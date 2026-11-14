@@ -1,14 +1,21 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { occupiedSpots } from '../sim/city/props';
 import type { ParkingSpot } from '../sim/roads/types';
 import type { Trip } from '../sim/trip/trip';
 import { poseAt, steeringWheelAngle } from '../sim/vehicle/pose';
 import { turnSignalAt } from '../sim/vehicle/signals';
+import type { TimeOfDay } from '../state/persistence';
 import type { Session } from '../state/session';
 import { driveStore } from '../state/store';
 import { DriverCamera } from './camera';
 import { buildCar, type Car } from './carInterior';
 import { buildCityMesh, type CityMesh } from './cityMesh';
 import { toWorld, yawFromHeading } from './coords';
+import { LIGHTING, SkyDome, sunDirection, type LightingPreset } from './environment';
 import { GpsScreen } from './gpsScreen';
 
 /** High-DPI screens would otherwise render up to 4× the pixels (see performance budget). */
@@ -17,7 +24,9 @@ const MAX_PIXEL_RATIO = 1.5;
 const MAX_FRAME_DT = 0.1;
 /** How often the overlay's numbers are refreshed (ms). */
 const STATUS_INTERVAL = 250;
-const SKY = '#bcd3ea';
+/** The sun's shadow covers this far around the car (m); beyond it, fog takes over. */
+const SHADOW_RANGE = 90;
+const SHADOW_MAP_SIZE = 2048;
 /**
  * Setup-screen camera: a slow sweep behind and to the street side of the parked car.
  * A full circle would pass through the buildings next to the curb.
@@ -54,6 +63,14 @@ export class SceneRenderer {
   private readonly trip: Trip | null;
   private readonly parkedAt: ParkingSpot;
   private readonly resizeObserver: ResizeObserver;
+  private readonly sky = new SkyDome();
+  private readonly sun = new THREE.DirectionalLight();
+  private readonly hemi = new THREE.HemisphereLight();
+  private readonly headlights = new THREE.SpotLight('#fff4dc', 0, 90, 0.5, 0.55, 1);
+  private readonly composer: EffectComposer;
+  private readonly bloom: UnrealBloomPass;
+  private preset: LightingPreset = LIGHTING.afternoon;
+  private unsubscribe: () => void = () => undefined;
   private stats: { begin(): void; end(): void; dom: HTMLElement } | null = null;
   private disposed = false;
   private lastFrameMs = 0;
@@ -67,20 +84,31 @@ export class SceneRenderer {
     this.session = session;
     this.mode = mode;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    this.renderer.info.autoReset = false;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
 
-    this.scene.background = new THREE.Color(SKY);
+    // One shadow-casting light (the sun), following the car: shadows only where you look.
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    const shadowCam = this.sun.shadow.camera;
+    shadowCam.left = -SHADOW_RANGE;
+    shadowCam.right = SHADOW_RANGE;
+    shadowCam.top = SHADOW_RANGE;
+    shadowCam.bottom = -SHADOW_RANGE;
+    shadowCam.near = 10;
+    shadowCam.far = 900;
+    this.sun.shadow.bias = -0.0005;
+    this.scene.add(this.sun, this.sun.target, this.hemi, this.sky.mesh);
     // Fog hides the far edge of the city and lets the GPU skip distant detail.
-    this.scene.fog = new THREE.Fog(SKY, 150, 900);
-    this.scene.add(new THREE.HemisphereLight('#e4eeff', '#5f6b52', 1.6));
-    const sun = new THREE.DirectionalLight('#fff1d6', 1.8);
-    sun.position.set(300, 500, 200);
-    this.scene.add(sun);
+    this.scene.fog = new THREE.Fog('#ffffff', 150, 900);
 
     const city = session.city;
     this.trip = mode === 'drive' ? session.trip() : null;
-    // The setup screen shows the car parked in a fixed curb spot near the middle.
-    const curbSpots = city.parking.filter((p) => p.kind === 'curb');
+    // The setup screen shows the car parked in a free curb spot near the middle.
+    const taken = occupiedSpots(city.props);
+    const curbSpots = city.parking.filter((p) => p.kind === 'curb' && !taken.has(p.id));
     this.parkedAt =
       this.trip?.startSpot ?? (curbSpots[Math.floor(curbSpots.length / 2)] as ParkingSpot);
 
@@ -91,9 +119,31 @@ export class SceneRenderer {
     this.gps.mesh.position.set(0.05, 0.985, -0.62);
     this.gps.mesh.rotation.set(-0.3, -0.25, 0, 'YXZ');
     this.car.cabin.add(this.gps.mesh);
+    // Headlights: a single spotlight, switched on by the night setting.
+    this.headlights.position.set(0, 0.8, -2.4);
+    this.headlights.target.position.set(0, 0, -30);
+    this.car.group.add(this.headlights, this.headlights.target);
+    this.car.group.rotation.order = 'YXZ';
     this.scene.add(this.city.group, this.car.group);
     this.view = new DriverCamera(canvas);
     if (mode === 'preview') this.showOutside(true);
+
+    // Bloom: a soft glow around bright things (lit windows, lamps) at sunset and night.
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.view.camera));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0, 0.35, 1);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+
+    this.applyLighting(session.store.getState().settings.timeOfDay);
+    // On the setup screen, changing the time of day updates the preview straight away.
+    if (mode === 'preview') {
+      this.unsubscribe = session.store.subscribe((state, previous) => {
+        if (state.settings.timeOfDay !== previous.settings.timeOfDay) {
+          this.applyLighting(state.settings.timeOfDay);
+        }
+      });
+    }
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
@@ -114,6 +164,7 @@ export class SceneRenderer {
 
   dispose(): void {
     this.disposed = true;
+    this.unsubscribe();
     this.renderer.setAnimationLoop(null);
     if (this.mode === 'drive') window.removeEventListener('keydown', this.onKey);
     this.resizeObserver.disconnect();
@@ -122,19 +173,61 @@ export class SceneRenderer {
     this.city.dispose();
     this.car.dispose();
     this.gps.dispose();
+    this.sky.dispose();
+    this.composer.dispose();
     this.renderer.dispose();
   }
 
   private readonly frame = (): void => {
     this.stats?.begin();
+    // Count every pass of the frame (shadows, scene, bloom) together.
+    this.renderer.info.reset();
     const now = performance.now();
     const dt = Math.min(MAX_FRAME_DT, (now - (this.lastFrameMs || now)) / 1000);
     this.lastFrameMs = now;
     if (this.trip) this.drawDrive(now, dt, this.trip);
     else this.drawPreview(now);
-    this.renderer.render(this.scene, this.view.camera);
+    this.followWithSun();
+    // The sky dome always surrounds the camera.
+    this.sky.mesh.position.copy(this.view.camera.position);
+    // Bloom costs extra work, so it's only switched on when the preset uses it.
+    if (this.preset.bloomStrength > 0) this.composer.render();
+    else this.renderer.render(this.scene, this.view.camera);
     this.stats?.end();
+    // Dev builds: expose the frame's cost for checking the performance budget.
+    if (import.meta.env.DEV) {
+      const { calls, triangles } = this.renderer.info.render;
+      (window as unknown as { renderInfo?: unknown }).renderInfo = { calls, triangles };
+    }
   };
+
+  /** Applies a time-of-day preset: sky, sun, ambient light, fog, glow and bloom. */
+  private applyLighting(timeOfDay: TimeOfDay): void {
+    const p = LIGHTING[timeOfDay];
+    this.preset = p;
+    this.sky.apply(p);
+    this.sun.color.set(p.sunColor);
+    this.sun.intensity = p.sunIntensity;
+    this.hemi.color.set(p.hemiSky);
+    this.hemi.groundColor.set(p.hemiGround);
+    this.hemi.intensity = p.hemiIntensity;
+    const fog = this.scene.fog as THREE.Fog;
+    fog.color.set(p.fogColor);
+    fog.near = p.fogNear;
+    fog.far = p.fogFar;
+    this.city.setNight(p.night);
+    this.headlights.intensity = p.night * 30;
+    this.bloom.strength = p.bloomStrength;
+    this.bloom.threshold = p.bloomThreshold;
+  }
+
+  /** Keeps the sun (and its shadow area) centred on the car. */
+  private followWithSun(): void {
+    const target = this.car.group.position;
+    const dir = sunDirection(this.preset);
+    this.sun.target.position.copy(target);
+    this.sun.position.copy(target).addScaledVector(dir, 400);
+  }
 
   private drawDrive(now: number, dt: number, trip: Trip): void {
     // Trip time comes from the session's clock (frozen while paused); the trip
@@ -150,10 +243,11 @@ export class SceneRenderer {
     const s = trip.displayDistance(t);
     const pose = poseAt(trip.route, s, trip.speed);
     const signal = trip.phase === 'parked' ? null : turnSignalAt(trip.route, s);
-    this.car.group.position.set(...toWorld(pose.pos));
-    this.car.group.rotation.y = yawFromHeading(pose.heading);
+    this.car.group.position.set(...toWorld(pose.pos, pose.height));
+    this.car.group.rotation.set(pose.pitch, yawFromHeading(pose.heading), 0);
     this.car.setSteering(steeringWheelAngle(pose.curvature));
     this.car.setSignal(signal, now / 1000);
+    this.car.setSpeed(trip.phase === 'parked' ? 0 : trip.speed * 3.6);
     const timeLeft = Math.max(0, trip.duration - t);
     this.gps.update(now, trip.route, s, pose.heading, timeLeft, trip.phase !== 'cruising');
     this.view.update(dt, this.car.group, pose, this.accel);
@@ -197,6 +291,9 @@ export class SceneRenderer {
     const { clientWidth: width, clientHeight: height } = this.canvas;
     if (width === 0 || height === 0) return;
     this.renderer.setSize(width, height, false);
+    this.composer.setSize(width, height);
+    // Bloom at half resolution: it's a blur anyway, and it halves the cost.
+    this.bloom.resolution.set(width / 2, height / 2);
     this.view.setAspect(width / height);
   }
 

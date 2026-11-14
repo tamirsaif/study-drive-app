@@ -8,6 +8,7 @@ import { createRng, type Seed } from '../rng';
 import { DEFAULT_CITY_CONFIG, type CityConfig } from './config';
 import { buildingsFor, type Building } from './buildings';
 import { assignDistricts, type Block } from './districts';
+import { buildProps, type Props } from './props';
 import { buildLayout, lineTypeOf, nodeKey, segmentEnds, segmentsAt } from './layout';
 
 export interface City {
@@ -23,6 +24,8 @@ export interface City {
   interchanges: Interchange[];
   parking: ParkingSpot[];
   lots: ParkingLot[];
+  /** Trees, streetlights and parked cars. */
+  props: Props;
 }
 
 /**
@@ -76,6 +79,7 @@ export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFI
   }
 
   const parking = buildParking(graph, blocks, config.curbParkingChance, rng.fork('parking'));
+  const props = buildProps(blocks, parking.spots, rng.fork('props'));
 
   return {
     seed,
@@ -88,6 +92,7 @@ export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFI
     interchanges: highway.interchanges,
     parking: parking.spots,
     lots: parking.lots,
+    props,
   };
 }
 

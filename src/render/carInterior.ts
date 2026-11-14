@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { TurnSignal } from '../sim/vehicle/signals';
 
 /**
@@ -26,6 +27,8 @@ export interface Car {
   cabin: THREE.Group;
   setSteering(angle: number): void;
   setSignal(signal: TurnSignal, time: number): void;
+  /** Moves the speedometer needle (km/h). */
+  setSpeed(kmh: number): void;
   dispose(): void;
 }
 
@@ -36,6 +39,7 @@ export function buildCar(): Car {
   const dash = new THREE.MeshLambertMaterial({ color: DASH });
   const body = new THREE.MeshLambertMaterial({ color: BODY });
   const glass = new THREE.MeshLambertMaterial({ color: '#9fb6c8' });
+  const seat = new THREE.MeshLambertMaterial({ color: '#30343c' });
 
   const box = (
     material: THREE.Material,
@@ -49,11 +53,28 @@ export function buildCar(): Car {
     return mesh;
   };
 
+  const rounded = (
+    material: THREE.Material,
+    size: [number, number, number],
+    pos: [number, number, number],
+    tiltX = 0,
+  ): THREE.Mesh => {
+    const radius = Math.min(...size) * 0.3;
+    const mesh = new THREE.Mesh(new RoundedBoxGeometry(...size, 3, radius), material);
+    mesh.position.set(...pos);
+    mesh.rotation.x = tiltX;
+    return mesh;
+  };
+
   // Dashboard, hood and windshield frame: what you see in front of you.
   const cabin = new THREE.Group();
   const interior = new THREE.Group();
   interior.add(
-    box(dash, [1.55, 0.22, 0.6], [0, 0.8, -0.75]),
+    rounded(dash, [1.55, 0.22, 0.6], [0, 0.8, -0.75]),
+    rounded(dash, [0.34, 0.2, 0.16], [DRIVER_HEAD.x, 1.0, -0.7]), // gauge housing
+    rounded(dash, [0.3, 0.32, 0.75], [0.02, 0.5, -0.2]), // centre console
+    rounded(seat, [0.52, 0.14, 0.52], [0.37, 0.46, 0.25]), // passenger seat
+    rounded(seat, [0.52, 0.68, 0.14], [0.37, 0.82, 0.55], 0.15),
     box(body, [1.6, 0.06, 1.7], [0, 0.78, -1.9], 0.06), // hood
     box(trim, [0.06, 0.9, 0.06], [-0.72, 1.22, -0.95], -0.6), // A-pillars
     box(trim, [0.06, 0.9, 0.06], [0.72, 1.22, -0.95], -0.6),
@@ -99,10 +120,15 @@ export function buildCar(): Car {
       new THREE.ShapeGeometry(shape),
       new THREE.MeshBasicMaterial({ color: ARROW_OFF.clone() }),
     );
-    mesh.position.set(DRIVER_HEAD.x + 0.08 * direction, 0.93, -0.62);
-    mesh.rotation.x = -0.6;
+    mesh.position.set(DRIVER_HEAD.x + 0.13 * direction, 1.05, -0.61);
+    mesh.rotation.x = -0.15;
     return mesh;
   };
+  const gauge = new Speedometer();
+  gauge.mesh.position.set(DRIVER_HEAD.x, 1.05, -0.615);
+  gauge.mesh.rotation.x = -0.15;
+  cabin.add(gauge.mesh);
+
   const leftArrow = arrow(-1);
   const rightArrow = arrow(1);
   cabin.add(leftArrow, rightArrow);
@@ -127,12 +153,16 @@ export function buildCar(): Car {
     setSteering(angle) {
       wheel.rotation.z = angle;
     },
+    setSpeed(kmh) {
+      gauge.update(kmh);
+    },
     setSignal(signal, time) {
       const on = signal !== null && time % BLINK_PERIOD < BLINK_PERIOD * 0.55;
       arrowColor(leftArrow).copy(on && signal === 'left' ? ARROW_ON : ARROW_OFF);
       arrowColor(rightArrow).copy(on && signal === 'right' ? ARROW_ON : ARROW_OFF);
     },
     dispose() {
+      gauge.dispose();
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
@@ -141,4 +171,73 @@ export function buildCar(): Car {
       });
     },
   };
+}
+
+/**
+ * The speedometer behind the wheel: a dial and needle drawn on a small canvas used as a
+ * texture. Redrawn only when the shown speed changes, and self-lit so it's readable at night.
+ */
+class Speedometer {
+  readonly mesh: THREE.Mesh;
+  private readonly canvas = document.createElement('canvas');
+  private readonly texture: THREE.CanvasTexture;
+  private shown = -1;
+
+  constructor() {
+    this.canvas.width = 256;
+    this.canvas.height = 128;
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.2, 0.1),
+      new THREE.MeshBasicMaterial({ map: this.texture, toneMapped: false }),
+    );
+    this.update(0);
+  }
+
+  update(kmh: number): void {
+    const value = Math.round(kmh);
+    if (value === this.shown) return;
+    this.shown = value;
+    const ctx = this.canvas.getContext('2d');
+    if (!ctx) return;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    ctx.fillStyle = '#10141c';
+    ctx.fillRect(0, 0, w, h);
+    // A 0–120 km/h dial across the bottom half of a circle.
+    const cx = w / 2;
+    const cy = h * 0.92;
+    const r = h * 0.78;
+    ctx.strokeStyle = '#3c4658';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, Math.PI, 2 * Math.PI);
+    ctx.stroke();
+    ctx.strokeStyle = '#9aa6bb';
+    ctx.lineWidth = 3;
+    for (let v = 0; v <= 120; v += 20) {
+      const a = Math.PI + (v / 120) * Math.PI;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (r - 12), cy + Math.sin(a) * (r - 12));
+      ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+      ctx.stroke();
+    }
+    const a = Math.PI + (Math.min(120, Math.max(0, value)) / 120) * Math.PI;
+    ctx.strokeStyle = '#ff8a3d';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * (r - 8), cy + Math.sin(a) * (r - 8));
+    ctx.stroke();
+    ctx.fillStyle = '#e9edf5';
+    ctx.font = '600 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(String(value), cx, cy - 20);
+    this.texture.needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.texture.dispose();
+  }
 }
