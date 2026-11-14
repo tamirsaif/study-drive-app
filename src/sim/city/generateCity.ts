@@ -6,6 +6,7 @@ import { addNodeMovements, makeMovement } from '../roads/turns';
 import type { ParkingLot, ParkingSpot, RoadGraph } from '../roads/types';
 import { createRng, type Seed } from '../rng';
 import { DEFAULT_CITY_CONFIG, type CityConfig } from './config';
+import { buildingsFor, type Building } from './buildings';
 import { assignDistricts, type Block } from './districts';
 import { buildLayout, lineTypeOf, nodeKey, segmentEnds, segmentsAt } from './layout';
 
@@ -15,6 +16,7 @@ export interface City {
   /** Everything, highway included. */
   bounds: Rect;
   blocks: Block[];
+  buildings: Building[];
   graph: RoadGraph;
   /** The highway ring's centerline, closed and counter-clockwise. */
   highwayRing: Polyline;
@@ -34,6 +36,7 @@ export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFI
   const rng = createRng(seed);
   const layout = buildLayout(config, rng.fork('layout'));
   const blocks = assignDistricts(layout, config, rng.fork('districts'));
+  const buildings = buildingsFor(blocks, rng.fork('buildings'));
 
   // Street nodes: every lattice point that still has streets. Two streets = a bend.
   const builder = new GraphBuilder();
@@ -79,6 +82,7 @@ export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFI
     config,
     bounds: boundsOf(highway.ring),
     blocks,
+    buildings,
     graph,
     highwayRing: highway.ring,
     interchanges: highway.interchanges,

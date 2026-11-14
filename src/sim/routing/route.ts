@@ -14,7 +14,7 @@ import {
   type Polyline,
   type Vec2,
 } from '../geometry';
-import type { ParkingSpot } from '../roads/types';
+import type { ParkingSpot, TurnKind } from '../roads/types';
 import { movementTime, type SpeedTable } from './speeds';
 
 /**
@@ -43,6 +43,8 @@ export interface RouteSegment {
   entryLane: number;
   /** null until the next turn is known (the lane to finish in depends on it). */
   exitLane: number | null;
+  /** Which way this piece turns, for the turn signal (null on plain roads). */
+  turn: TurnKind | null;
 }
 
 /** Length of the curve from a parking spot to the road and back. */
@@ -177,6 +179,7 @@ export function edgeSegment(
     to,
     entryLane,
     exitLane,
+    turn: null,
   };
 }
 
@@ -194,6 +197,7 @@ export function movementSegment(city: City, speeds: SpeedTable, movementId: numb
     to: m.length,
     entryLane: m.fromLane,
     exitLane: m.toLane,
+    turn: m.turn,
   };
 }
 
@@ -238,5 +242,7 @@ function pullSegment(
     to: length,
     entryLane: 0,
     exitLane: 0,
+    // Pulling out from the right-hand curb means steering left into traffic, and back.
+    turn: kind === 'pullOut' ? 'left' : 'right',
   };
 }

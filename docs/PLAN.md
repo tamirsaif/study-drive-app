@@ -281,11 +281,11 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 
 ### Phase 3: Driving in 3D
 
-- [ ] Grey-box 3D city built from the layout (simple boxes and flat roads)
-- [ ] Car follows the route in 3D with smooth turns
-- [ ] Driver camera with head sway and look-ahead
-- [ ] Simple interior with a rotating steering wheel
-- [ ] Turn signals (visual)
+- [x] Grey-box 3D city built from the layout (simple boxes and flat roads)
+- [x] Car follows the route in 3D with smooth turns
+- [x] Driver camera with head sway and look-ahead
+- [x] Simple interior with a rotating steering wheel
+- [x] Turn signals (visual)
 
 **Done when:** you can watch a full 5-minute trip from the driver's seat, ending parked.
 
