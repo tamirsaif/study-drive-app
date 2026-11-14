@@ -41,9 +41,14 @@ describe.each(SEEDS.slice(0, 5))('props (seed %s)', (seed) => {
     const streetTrees = trees.filter(
       (t) => !city.blocks.some((b) => b.use === 'park' && rectContains(b.lot, t.pos)),
     );
+    expect(streetTrees.length).toBeGreaterThan(0);
+    // One assertion on the closest pair: millions of separate expect() calls would be
+    // slow enough to hit the 5 s test time limit on CI machines.
+    let closest = Infinity;
     for (const t of streetTrees) {
-      for (const l of lights) expect(distance(t.pos, l.pos)).toBeGreaterThanOrEqual(4 - 1e-9);
+      for (const l of lights) closest = Math.min(closest, distance(t.pos, l.pos));
     }
+    expect(closest).toBeGreaterThanOrEqual(4 - 1e-9);
   });
 
   it('parks each parked car in its own real spot', () => {
