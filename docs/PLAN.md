@@ -255,14 +255,14 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 
 ### Phase 1: City layout and road graph
 
-- [ ] Seeded random number generator
-- [ ] Grid city generator with removed segments, merged blocks and districts
-- [ ] Highway ring with ramps
-- [ ] Road graph with lengths, speed limits, road types and lane centerlines
-- [ ] Intersection turn curves
-- [ ] Parking spots
-- [ ] Debug top-down 2D view showing roads, nodes and parking spots
-- [ ] Tests: graph is fully connected, no dead ends, the same seed gives the same city
+- [x] Seeded random number generator
+- [x] Grid city generator with removed segments, merged blocks and districts
+- [x] Highway ring with ramps
+- [x] Road graph with lengths, speed limits, road types and lane centerlines
+- [x] Intersection turn curves
+- [x] Parking spots
+- [x] Debug top-down 2D view showing roads, nodes and parking spots
+- [x] Tests: graph is fully connected, no dead ends, the same seed gives the same city
 
 **Done when:** the debug view shows a believable city map, and tests pass.
 

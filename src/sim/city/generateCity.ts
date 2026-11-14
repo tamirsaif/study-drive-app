@@ -1,0 +1,99 @@
+import { at, vec, type Polyline, type Rect } from '../geometry';
+import { GraphBuilder } from '../roads/graphBuilder';
+import { addHighway, type Interchange } from '../roads/highway';
+import { buildParking } from '../roads/parking';
+import { addNodeMovements, makeMovement } from '../roads/turns';
+import type { ParkingLot, ParkingSpot, RoadGraph } from '../roads/types';
+import { createRng, type Seed } from '../rng';
+import { DEFAULT_CITY_CONFIG, type CityConfig } from './config';
+import { assignDistricts, type Block } from './districts';
+import { buildLayout, lineTypeOf, nodeKey, segmentEnds, segmentsAt } from './layout';
+
+export interface City {
+  seed: Seed;
+  config: CityConfig;
+  /** Everything, highway included. */
+  bounds: Rect;
+  blocks: Block[];
+  graph: RoadGraph;
+  /** The highway ring's centerline, closed and counter-clockwise. */
+  highwayRing: Polyline;
+  interchanges: Interchange[];
+  parking: ParkingSpot[];
+  lots: ParkingLot[];
+}
+
+/**
+ * Builds a whole city from a seed. Pure and deterministic: the same seed and config
+ * always give an identical City, and nothing here touches the DOM or Three.js.
+ *
+ * Each stage gets its own forked random stream, so changing one stage never
+ * reshuffles the others.
+ */
+export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFIG): City {
+  const rng = createRng(seed);
+  const layout = buildLayout(config, rng.fork('layout'));
+  const blocks = assignDistricts(layout, config, rng.fork('districts'));
+
+  // Street nodes: every lattice point that still has streets. Two streets = a bend.
+  const builder = new GraphBuilder();
+  const latticeNodes = new Map<string, number>();
+  for (let j = 0; j <= layout.rows; j++) {
+    for (let i = 0; i <= layout.cols; i++) {
+      const degree = segmentsAt(layout, i, j).length;
+      if (degree === 0) continue;
+      const pos = vec(at(layout.xs, i), at(layout.ys, j));
+      latticeNodes.set(nodeKey(i, j), builder.addNode(pos, degree >= 3 ? 'intersection' : 'bend'));
+    }
+  }
+  // Sorted so edge ids don't depend on Set insertion history.
+  for (const key of [...layout.segments].sort()) {
+    const [[i0, j0], [i1, j1]] = segmentEnds(key);
+    const a = latticeNodes.get(nodeKey(i0, j0)) as number;
+    const b = latticeNodes.get(nodeKey(i1, j1)) as number;
+    builder.addRoad(a, b, [builder.node(a).pos, builder.node(b).pos], lineTypeOf(layout, key));
+  }
+
+  const highway = addHighway(builder, layout, latticeNodes, config, rng.fork('highway'));
+  const graph = builder.finish();
+
+  for (const node of graph.nodes) {
+    if (node.kind !== 'merge' && node.kind !== 'diverge') addNodeMovements(graph, node.id);
+  }
+  for (const spec of highway.movementSpecs) {
+    makeMovement(
+      graph,
+      spec.node,
+      at(graph.edges, spec.fromEdge),
+      spec.fromLane,
+      at(graph.edges, spec.toEdge),
+      spec.toLane,
+      spec.turn,
+    );
+  }
+
+  const parking = buildParking(graph, blocks, config.curbParkingChance, rng.fork('parking'));
+
+  return {
+    seed,
+    config,
+    bounds: boundsOf(highway.ring),
+    blocks,
+    graph,
+    highwayRing: highway.ring,
+    interchanges: highway.interchanges,
+    parking: parking.spots,
+    lots: parking.lots,
+  };
+}
+
+/** Bounding box of the highway ring plus room for its lanes. */
+function boundsOf(ring: Polyline): Rect {
+  const pad = 15;
+  return {
+    minX: Math.min(...ring.map((p) => p.x)) - pad,
+    maxX: Math.max(...ring.map((p) => p.x)) + pad,
+    minY: Math.min(...ring.map((p) => p.y)) - pad,
+    maxY: Math.max(...ring.map((p) => p.y)) + pad,
+  };
+}
