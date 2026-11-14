@@ -1,7 +1,8 @@
 import { generateCity, type City } from '../../../src/sim/city/generateCity';
 import { createRng } from '../../../src/sim/rng';
-import { ROUTE_PREFERENCES } from '../../../src/sim/routing/randomWalk';
+import { ROUTE_PREFERENCES, type RoutePreference } from '../../../src/sim/routing/randomWalk';
 import { runTrip, type TripResult } from '../../../src/sim/trip/headless';
+import type { TrafficLevel } from '../../../src/sim/traffic/levels';
 import type { Delay } from '../../../src/sim/trip/trip';
 
 /** Trips are spread over this many cities (generating 100 cities would dominate the run). */
@@ -65,6 +66,32 @@ export function runGrid(minutes: number): GridRow[] {
         preference,
         seed,
         delays: randomDelays(seed, duration),
+      });
+      rows.push({ seed, minutes, preference, result });
+    }
+  }
+  return rows;
+}
+
+/**
+ * Trips in traffic: real lights and AI cars instead of random forced stops. Traffic
+ * costs far more CPU than an empty city, so these grids use fewer seeds.
+ */
+export function runTrafficGrid(
+  minutes: number,
+  traffic: TrafficLevel,
+  seeds: number,
+  preferences: readonly RoutePreference[] = ROUTE_PREFERENCES,
+): GridRow[] {
+  const rows: GridRow[] = [];
+  for (let seed = 0; seed < seeds; seed++) {
+    for (const preference of preferences) {
+      const result = runTrip({
+        city: cityFor(seed % GRID_CITIES),
+        duration: minutes * 60,
+        preference,
+        seed: 1000 + seed,
+        traffic,
       });
       rows.push({ seed, minutes, preference, result });
     }

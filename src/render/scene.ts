@@ -6,7 +6,8 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { occupiedSpots } from '../sim/city/props';
 import { createRng } from '../sim/rng';
 import type { ParkingSpot } from '../sim/roads/types';
-import type { Trip } from '../sim/trip/trip';
+import { Signal, signalPlansFor } from '../sim/traffic/signals';
+import { STEP, type Trip } from '../sim/trip/trip';
 import { poseAt, steeringWheelAngle } from '../sim/vehicle/pose';
 import { turnSignalAt } from '../sim/vehicle/signals';
 import { wiperAngle } from '../sim/weather/wipers';
@@ -20,6 +21,8 @@ import { toWorld, yawFromHeading } from './coords';
 import { SKY_RADIUS, SkyDome, sunDirection, type LightingPreset } from './environment';
 import { GpsScreen } from './gpsScreen';
 import { Rain } from './rain';
+import { TrafficView } from './traffic';
+import { TrafficLightsView } from './trafficLights';
 import { environmentFor, type Environment } from './weather';
 import { WindshieldView } from './windshield';
 
@@ -62,6 +65,11 @@ export class SceneRenderer {
   private readonly car: Car;
   private readonly view: DriverCamera;
   private readonly gps: GpsScreen;
+  /** AI cars (drives with traffic only) and the traffic lights (always). */
+  private readonly trafficView: TrafficView | null;
+  private readonly lightsView: TrafficLightsView;
+  /** The setup screen has no trip, so its lights just follow their fixed schedule. */
+  private readonly previewSignals: Signal[] | null;
   private readonly session: Session;
   private readonly mode: SceneMode;
   /** Kept even after the session finishes it, so the last frame can still be drawn. */
@@ -123,6 +131,10 @@ export class SceneRenderer {
       this.trip?.startSpot ?? (curbSpots[Math.floor(curbSpots.length / 2)] as ParkingSpot);
 
     this.city = buildCityMesh(city);
+    const world = this.trip?.traffic ?? null;
+    this.trafficView = world ? new TrafficView(world) : null;
+    this.previewSignals = world ? null : signalPlansFor(city).map((plan) => new Signal(plan));
+    this.lightsView = new TrafficLightsView(city, world?.signals ?? this.previewSignals ?? []);
     this.car = buildCar();
     this.gps = new GpsScreen(city);
     // The GPS sits on top of the dash, in the middle, turned slightly toward the driver.
@@ -134,7 +146,8 @@ export class SceneRenderer {
     this.headlights.target.position.set(0, 0, -30);
     this.car.group.add(this.headlights, this.headlights.target);
     this.car.group.rotation.order = 'YXZ';
-    this.scene.add(this.city.group, this.car.group, this.rain.mesh);
+    this.scene.add(this.city.group, this.car.group, this.rain.mesh, this.lightsView.group);
+    if (this.trafficView) this.scene.add(this.trafficView.group);
     this.view = new DriverCamera(canvas);
     if (mode === 'preview') this.showOutside(true);
 
@@ -184,6 +197,8 @@ export class SceneRenderer {
     this.view.dispose();
     this.stats?.dom.remove();
     this.city.dispose();
+    this.trafficView?.dispose();
+    this.lightsView.dispose();
     this.car.dispose();
     this.gps.dispose();
     this.sky.dispose();
@@ -237,6 +252,7 @@ export class SceneRenderer {
     fog.near = p.fogNear;
     fog.far = p.fogFar;
     this.city.setNight(p.night);
+    this.trafficView?.setNight(p.night);
     this.headlights.intensity = p.night * 30;
     this.bloom.strength = p.bloomStrength;
     this.bloom.threshold = p.bloomThreshold;
@@ -277,6 +293,9 @@ export class SceneRenderer {
 
     const s = trip.displayDistance(t);
     const pose = poseAt(trip.route, s, trip.speed);
+    // Other cars are drawn the same fraction of a step behind as the player's car.
+    this.trafficView?.update(Math.min(1, Math.max(0, (t - trip.time) / STEP)));
+    if (trip.traffic) this.lightsView.update(trip.traffic.signals);
     const signal = trip.phase === 'parked' ? null : turnSignalAt(trip.route, s);
     this.car.group.position.set(...toWorld(pose.pos, pose.height));
     this.car.group.rotation.set(pose.pitch, yawFromHeading(pose.heading), 0);
@@ -304,6 +323,10 @@ export class SceneRenderer {
 
   /** The parked car, with the camera slowly sweeping around its street side. */
   private drawPreview(now: number): void {
+    if (this.previewSignals) {
+      for (const signal of this.previewSignals) signal.syncTo(now / 1000);
+      this.lightsView.update(this.previewSignals);
+    }
     const spot = this.parkedAt;
     this.car.group.position.set(...toWorld(spot.pos));
     this.car.group.rotation.y = yawFromHeading(spot.heading);

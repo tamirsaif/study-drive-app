@@ -5,7 +5,7 @@ import { LANE_WIDTH } from '../sim/roads/profiles';
 import type { NodeKind, RoadType, TurnKind } from '../sim/roads/types';
 import type { Seed } from '../sim/rng';
 import { ROUTE_PREFERENCES, type RoutePreference } from '../sim/routing/randomWalk';
-import { Trip } from '../sim/trip/trip';
+import { STEP, Trip } from '../sim/trip/trip';
 
 /**
  * A flat 2D map of the generated city for checking the generator by eye: blocks by
@@ -143,7 +143,8 @@ export function mountTopDownView(
 
   function startTrip(minutes: number, preference: RoutePreference): void {
     const seed = Math.floor(Math.random() * 1_000_000);
-    const trip = new Trip({ city, duration: minutes * 60, preference, seed });
+    // Debug trips always run in heavy traffic, the hardest case for pacing.
+    const trip = new Trip({ city, duration: minutes * 60, preference, seed, traffic: 'heavy' });
     drive = {
       trip,
       seed,
@@ -417,6 +418,8 @@ function drawDrive(ctx: CanvasRenderingContext2D, d: DriveSession, t: number, ca
   ring(trip.startSpot.pos.x, trip.startSpot.pos.y, ROUTE_PAST);
   if (trip.spot) ring(trip.spot.pos.x, trip.spot.pos.y, ROUTE_FINAL);
 
+  drawTraffic(ctx, trip, t, px);
+
   // The car: a triangle pointing where it's heading, at least a few pixels big.
   const { pos, heading } = route.sample(s);
   const size = Math.max(4, 8 * px);
@@ -434,6 +437,40 @@ function drawDrive(ctx: CanvasRenderingContext2D, d: DriveSession, t: number, ca
   ctx.fill();
   ctx.stroke();
   ctx.restore();
+}
+
+const LIGHT_COLORS = { green: '#2fd26b', yellow: '#ffc21a', red: '#ff3b2f' };
+
+/** Traffic lights as a dot at each stop line, and AI cars as small rectangles. */
+function drawTraffic(ctx: CanvasRenderingContext2D, trip: Trip, t: number, px: number): void {
+  const world = trip.traffic;
+  if (!world) return;
+  const { graph } = world.tracks.city;
+  for (const signal of world.signals) {
+    for (const edgeId of [...signal.plan.groups[0], ...signal.plan.groups[1]]) {
+      const edge = graph.edges[edgeId];
+      const end = edge?.centerline[edge.centerline.length - 1];
+      if (!end) continue;
+      ctx.fillStyle = LIGHT_COLORS[signal.colorFor(edgeId)];
+      ctx.beginPath();
+      ctx.arc(end.x, end.y, Math.max(1.5, 3 * px), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const alpha = Math.min(1, Math.max(0, (t - trip.time) / STEP));
+  ctx.fillStyle = '#f2f2f2';
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = Math.max(0.2, 0.8 * px);
+  for (const car of world.cars) {
+    if (!car.active) continue;
+    const { pos, heading } = world.carPose(car, alpha);
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+    ctx.rotate(heading);
+    ctx.fillRect(-2.25, -0.9, 4.5, 1.8);
+    ctx.strokeRect(-2.25, -0.9, 4.5, 1.8);
+    ctx.restore();
+  }
 }
 
 const PHASE_LABELS = {

@@ -1,4 +1,5 @@
 import { ROUTE_PREFERENCES, type RoutePreference } from '../sim/routing/randomWalk';
+import { TRAFFIC_LEVELS } from '../sim/traffic/levels';
 
 /**
  * Saving to the browser's localStorage: last-used settings and trip history.
@@ -15,7 +16,8 @@ export const MAX_HISTORY = 500;
 export const MIN_MINUTES = 5;
 export const MAX_MINUTES = 180;
 
-export const TRAFFIC = ['off', 'light', 'heavy'] as const;
+/** Traffic levels are defined by the simulation (see sim/traffic/levels.ts). */
+export const TRAFFIC = TRAFFIC_LEVELS;
 export const WEATHER = ['clear', 'rain', 'fog'] as const;
 export const TIME_OF_DAY = ['morning', 'afternoon', 'sunset', 'night'] as const;
 export const RADIO = ['off', 'lofi', 'jazz', 'ambient'] as const;

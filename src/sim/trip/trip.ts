@@ -21,6 +21,9 @@ import { RoutePlanner } from '../routing/planner';
 import type { RoutePreference } from '../routing/randomWalk';
 import { PULL_LENGTH, type Route } from '../routing/route';
 import { COMFORT_BRAKE, CRUISE_SHARE, PLANNING_BRAKE } from '../routing/speeds';
+import { followingAccel, type IdmParams } from '../traffic/idm';
+import type { TrafficLevel } from '../traffic/levels';
+import { TrafficWorld, type PlayerTraffic } from '../traffic/world';
 
 /** The simulation always advances in steps of exactly this many seconds. */
 export const STEP = 0.2;
@@ -53,6 +56,25 @@ const STOP_CURVE_RANGE = 700;
 export const MIN_TRIP_SECONDS = 60;
 /** Comfort stats ignore speeds below this (m/s). */
 const COMFORT_MIN_SPEED = 1;
+/**
+ * The final minutes in traffic: from here on lights turn green for the player ahead of
+ * time and other cars give way to it, so any stop is short and none happen in the
+ * last minute.
+ */
+export const URGENT_TIME = 150;
+/**
+ * Catching up more than this many seconds at once (a tab that was hidden) runs without
+ * the other cars: nobody saw them, and simulating them would freeze the page on return.
+ */
+const CATCH_UP_WITHOUT_CARS = 20;
+/** "The last minute", for the stats that check nothing stopped the car then. */
+const LAST_MINUTE = 60;
+/**
+ * How the player's car follows the car ahead (IDM's braking part, see idm.ts): a gentle
+ * version the car normally follows, and a firmer one as the safety net.
+ */
+const PLAYER_FOLLOW_SOFT: IdmParams = { maxAccel: 1.2, comfortDecel: 1, headway: 1.6, minGap: 3.5 };
+const PLAYER_FOLLOW: IdmParams = { maxAccel: 1.2, comfortDecel: 1.5, headway: 1.2, minGap: 3 };
 
 export type TripPhase = 'cruising' | 'finalLeg' | 'arriving' | 'parked';
 
@@ -69,6 +91,8 @@ export interface TripOptions {
   preference: RoutePreference;
   seed: Seed;
   delays?: readonly Delay[];
+  /** Other cars and traffic lights. Leave out for an empty city with no lights. */
+  traffic?: TrafficLevel;
 }
 
 export interface TripStats {
@@ -79,6 +103,12 @@ export interface TripStats {
   maxOverspeed: number;
   replans: number;
   delaysServed: number;
+  /** Times the car came to a stop because of traffic (a light, giving way, a queue). */
+  trafficStops: number;
+  /** Steps in the last minute where traffic held the car below its wanted speed. */
+  lastMinuteHolds: number;
+  /** Longest standstill in traffic in the final URGENT_TIME seconds (s). */
+  longestLateWait: number;
 }
 
 interface ActiveStop {
@@ -115,7 +145,12 @@ export class Trip {
     maxOverspeed: 0,
     replans: 0,
     delaysServed: 0,
+    trafficStops: 0,
+    lastMinuteHolds: 0,
+    longestLateWait: 0,
   };
+  /** Other cars and the traffic lights, or null for an empty city. */
+  readonly traffic: TrafficWorld | null;
 
   phase: TripPhase = 'cruising';
   /** Simulated trip time, always a multiple of STEP. */
@@ -134,6 +169,10 @@ export class Trip {
   private readonly pendingDelays: Delay[];
   private stop: ActiveStop | null = null;
   private stopCurve: StopCurveTable | null = null;
+  /** What traffic asks of the car this step. */
+  private ahead: PlayerTraffic | null = null;
+  /** Trip time the car last came to a standstill in traffic, or null while moving. */
+  private trafficWaitSince: number | null = null;
 
   constructor(options: TripOptions) {
     if (options.duration < MIN_TRIP_SECONDS) throw new Error('Trips must be at least a minute');
@@ -142,6 +181,15 @@ export class Trip {
     this.planner = new RoutePlanner(options.city, options.preference, rng.fork('route'));
     this.startSpot = this.planner.startFromRandomSpot();
     this.pendingDelays = [...(options.delays ?? [])].sort((a, b) => a.at - b.at);
+    // A forked stream: traffic never changes which route the trip takes.
+    this.traffic = options.traffic
+      ? new TrafficWorld(options.city, options.traffic, rng.fork('traffic'))
+      : null;
+  }
+
+  /** In the final minutes, traffic gives way to the player (see URGENT_TIME). */
+  get urgent(): boolean {
+    return this.phase !== 'cruising' && this.timeLeft <= URGENT_TIME;
   }
 
   get route(): Route {
@@ -154,7 +202,10 @@ export class Trip {
 
   /** Runs whole steps up to trip time `elapsed` (seconds). */
   advanceTo(elapsed: number): void {
+    const longCatchUp = elapsed - this.time > CATCH_UP_WITHOUT_CARS;
+    if (longCatchUp) this.traffic?.setCarsSuspended(true);
     while (this.phase !== 'parked' && this.time + STEP <= elapsed + 1e-9) this.step();
+    if (longCatchUp) this.traffic?.setCarsSuspended(false);
   }
 
   /** Distance to draw the car at, smoothly between the last two steps. */
@@ -185,8 +236,24 @@ export class Trip {
     this.updateDelays();
     this.updateRoute();
     if (this.phase === 'finalLeg' && this.timeLeft <= ARRIVAL_TIME) this.phase = 'arriving';
+    this.ahead =
+      this.traffic?.step(STEP, {
+        route: this.route,
+        distance: this.distance,
+        speed: this.speed,
+        urgent: this.urgent,
+      }) ?? null;
 
-    const next = nextSpeed(this.speed, this.targetSpeed(), this.speedCaps(), STEP);
+    const wanted = this.targetSpeed();
+    const roadCap = this.speedCaps();
+    const next = nextSpeed(
+      this.speed,
+      Math.min(wanted, this.trafficTarget()),
+      Math.min(roadCap, this.trafficCap()),
+      STEP,
+    );
+    // Held up by traffic: slower than the car would go on an empty road.
+    this.recordTraffic(next < nextSpeed(this.speed, wanted, roadCap, STEP) - 1e-6);
     const accel = (next - this.speed) / STEP;
     // Below walking pace a 0.2 s step settles the last few cm/s at once; that isn't a
     // felt jolt, so comfort is only measured above it.
@@ -200,6 +267,14 @@ export class Trip {
     this.previousDistance = this.distance;
     let moved = this.distance + ((this.speed + next) / 2) * STEP;
     if (this.stop) moved = Math.min(moved, this.stop.s);
+    if (this.ahead) {
+      // Never roll past a red light, or into the car ahead.
+      if (this.ahead.stopAt !== null)
+        moved = Math.min(moved, Math.max(this.distance, this.ahead.stopAt));
+      const gap = this.ahead.leaderGap;
+      if (gap >= 0 && gap !== Infinity)
+        moved = Math.min(moved, this.distance + Math.max(0, gap - 0.5));
+    }
     this.distance = Math.min(moved, this.route.length);
     this.speed = next;
     this.time += STEP;
@@ -309,6 +384,57 @@ export class Trip {
       cap = Math.min(cap, brakingCap(0, this.stop.s - this.distance - 0.5, STOP_BRAKE));
     }
     return cap;
+  }
+
+  /**
+   * Limits from traffic: stop at a line it may not cross yet (braking as for any stop
+   * line), and follow the car ahead with IDM's braking rule.
+   */
+  private trafficCap(): number {
+    const ahead = this.ahead;
+    if (!ahead) return Infinity;
+    let cap = Infinity;
+    if (ahead.stopAt !== null) {
+      cap = brakingCap(0, ahead.stopAt - this.distance, STOP_BRAKE);
+    }
+    if (ahead.leaderGap !== Infinity) {
+      const a = followingAccel(this.speed, ahead.leaderGap, ahead.leaderSpeed, PLAYER_FOLLOW);
+      cap = Math.min(cap, Math.max(0, this.speed + a * STEP));
+    }
+    return cap;
+  }
+
+  /** The gentle wish from traffic: ease off early for a stop line or a queue ahead. */
+  private trafficTarget(): number {
+    const ahead = this.ahead;
+    if (!ahead) return Infinity;
+    let target = Infinity;
+    if (ahead.stopAt !== null) {
+      target = brakingCap(0, ahead.stopAt - this.distance - 1, COMFORT_BRAKE);
+    }
+    if (ahead.leaderGap !== Infinity) {
+      const a = followingAccel(this.speed, ahead.leaderGap, ahead.leaderSpeed, PLAYER_FOLLOW_SOFT);
+      target = Math.min(target, Math.max(0, this.speed + a * STEP));
+    }
+    return target;
+  }
+
+  /** Stats for the traffic rules: stops, holds in the last minute, late waits. */
+  private recordTraffic(held: boolean): void {
+    if (!this.ahead) return;
+    if (held && this.timeLeft <= LAST_MINUTE && this.phase !== 'parked')
+      this.stats.lastMinuteHolds++;
+    const standing = held && this.speed < 0.1;
+    if (standing && this.trafficWaitSince === null) {
+      this.trafficWaitSince = this.time;
+      this.stats.trafficStops++;
+    } else if (!standing) {
+      this.trafficWaitSince = null;
+    }
+    if (this.trafficWaitSince !== null && this.timeLeft <= URGENT_TIME) {
+      const waited = this.time - Math.max(this.trafficWaitSince, this.duration - URGENT_TIME);
+      this.stats.longestLateWait = Math.max(this.stats.longestLateWait, waited);
+    }
   }
 
   /**

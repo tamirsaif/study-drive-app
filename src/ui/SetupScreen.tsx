@@ -4,6 +4,7 @@ import { formatDuration } from '../lib/format';
 import type { RoutePreference } from '../sim/routing/randomWalk';
 import {
   type TimeOfDay,
+  type Traffic,
   type Weather,
   MAX_MINUTES,
   MIN_MINUTES,
@@ -112,7 +113,12 @@ export function SetupScreen({ session }: { session: Session }) {
         </section>
 
         <section className="later">
-          <SoonSelect label="Traffic" value={settings.traffic} options={TRAFFIC} />
+          <Select
+            label="Traffic"
+            value={settings.traffic}
+            options={TRAFFIC}
+            onChange={(traffic: Traffic) => session.updateSettings({ traffic })}
+          />
           <Select
             label="Weather"
             value={settings.weather}

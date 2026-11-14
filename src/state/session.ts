@@ -151,12 +151,13 @@ export function createSession(deps: SessionDeps): Session {
     },
 
     startTrip() {
-      const { minutes, preference } = save.settings;
+      const { minutes, preference, traffic } = save.settings;
       tripStartedAt = deps.wallClock();
       trip = new Trip({
         city: deps.city,
         duration: minutes * 60,
         preference,
+        traffic,
         // Each trip gets a fresh route; the seed is still recorded for reproducing it.
         seed: tripStartedAt,
       });
