@@ -27,3 +27,6 @@ dist-ssr
 .env
 .env.*
 !.env.example
+
+# Raw downloads for the street lab (npm run lab:fetch); the built files are in public/lab
+assets-src

@@ -5,11 +5,17 @@ import { DebugMap } from './DebugMap';
 import { DriveOverlay } from './DriveOverlay';
 import { Scene } from './Scene';
 import { SetupScreen } from './SetupScreen';
+import { StreetLab } from './StreetLab';
 import { TripComplete } from './TripComplete';
 
-/** Shows the study app, or the 2D city debug map when opened with ?debug=map. */
+/**
+ * Shows the study app, the 2D city debug map (?debug=map), or the single-street
+ * night test (?lab=street).
+ */
 export function App() {
-  return isDebugMapRequested() ? <DebugMap /> : <StudyApp />;
+  if (isDebugMapRequested()) return <DebugMap />;
+  if (new URLSearchParams(window.location.search).get('lab') === 'street') return <StreetLab />;
+  return <StudyApp />;
 }
 
 /**

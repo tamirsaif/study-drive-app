@@ -16,7 +16,9 @@
     "test:watch": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "pacing:report": "vitest run --config vitest.report.config.ts"
+    "pacing:report": "vitest run --config vitest.report.config.ts",
+    "lab:fetch": "node scripts/lab/fetchStreetAssets.ts",
+    "lab:build": "node scripts/lab/buildStreetAssets.ts"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -26,6 +28,10 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@gltf-transform/cli": "^4.5.1",
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

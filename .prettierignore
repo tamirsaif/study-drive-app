@@ -2,3 +2,5 @@ dist
 node_modules
 package-lock.json
 docs
+# Third-party decoder copied from three.js by npm run lab:build
+public/lab/street/basis

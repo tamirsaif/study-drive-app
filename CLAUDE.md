@@ -28,4 +28,10 @@ Vite, React, TypeScript (strict), Three.js, Zustand, Vitest, ESLint, Prettier.
 ## Feel rules
 
 - Calm over exciting: no sudden stops, sharp cut-ins or fast camera moves.
-- Stylized low-poly, not realistic.
+- Grounded, stylized realism: real proportions and physically based materials
+  (wet asphalt, glass, concrete), with simple shapes. Detail comes from light,
+  textures and shaders, not from triangles.
+- Night is the hero look: neon, haze and wet reflections. Neon breathes slowly and
+  never strobes or flashes.
+- Effects must earn their cost: no full-screen effect beyond bloom, tone mapping
+  and grading without a measurement in the lab (?lab=street).

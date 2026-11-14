@@ -238,6 +238,92 @@ The target is 60 fps on a laptop with integrated graphics, with a low-power mode
 - **Low-power mode:** 30 fps cap, 75% resolution, no shadows, no bloom, fewer AI cars. Turn it on automatically if frame times stay slow for several seconds, and let the user toggle it.
 - **Show an fps meter** (stats.js) in development builds from day one.
 
+### Night street lab: results (November 2026)
+
+**Question:** can the browser afford a grounded-realistic neon night city (wet streets, haze, tall towers, neon) instead of the stylized low-poly look? The lab at `?lab=street` builds one street that way: 480 m of four-lane road with two cross streets, about 70 buildings from 5 models, about 150 neon signs, lamps and props, a skyline, 15 moving cars, rain, bloom and colour grading. It reports its own cost on screen. The code is in `src/lab/street/` and isn't used by the real app.
+
+**How it was measured:**
+- **Machine and build:** an Apple M5 MacBook, production build (`npm run build`, then the `preview` launch config).
+- **Screen size:** the viewport was set to 1920×1080. `?dpr=1` makes the lab behave like a plain 1080p laptop screen, and `?dpr=2` like a Retina screen.
+- **Frame cost:** fps stops at the screen's 60 Hz, so it can't show headroom. Frame cost comes from `streetLab.benchmark()` in the browser console instead. It draws 60 frames back to back, waits until the GPU has finished, and divides. Each figure is the median of 3 runs.
+- **Rejected method:** WebGL's GPU timer gave impossible numbers on Apple's Metal backend (21 ms per frame while holding 60 fps), so it isn't used.
+- **Check:** at 2880×1620 with SSR, the benchmark says 21.7 ms per frame and the live counter showed 39 fps, which is consistent.
+
+**Results at 1080p (`?dpr=1`), Apple M5:**
+
+| Preset | Canvas | Reflections | ms / frame | Draw calls | Triangles | GPU memory (est.) |
+| --- | --- | --- | --- | --- | --- | --- |
+| high (MSAA 4×, 8 lights, grading) | 1920×1080 | off | 3.6 | 77 | 43k | 327 MB |
+| high | 1920×1080 | fake streaks | 3.8 | 78 | 43k | 327 MB |
+| high | 1920×1080 | SSR | 8.2 | 206 | 129k | 430 MB |
+| medium (MSAA 2×, 4 lights, grading) | 1920×1080 | off | 2.3 | 77 | 43k | 232 MB |
+| medium | 1920×1080 | fake streaks | 2.4 | 78 | 43k | 232 MB |
+| medium | 1920×1080 | SSR | 6.5 | 206 | 129k | 335 MB |
+| low (75% res, no MSAA, 2 lights, no grading, 30 fps cap) | 1440×810 | off | 0.7 | 76 | 43k | 97 MB |
+| low | 1440×810 | fake streaks | 0.8 | 77 | 43k | 97 MB |
+| low | 1440×810 | SSR | 2.7 | 175 | 119k | 155 MB |
+| high, Retina screen (pixel ratio 1.5) | 2880×1620 | fake streaks | 8.1 | 78 | 43k | 662 MB |
+| high, Retina screen | 2880×1620 | SSR | 21.7 (39 fps) | 206 | 129k | 893 MB |
+
+**Other results:**
+- **Rain:** it doesn't add measurable cost (the high, fake-streaks run with rain took 3.5 ms).
+- **Download:** the lab adds 2.2 MB of assets: buildings.glb 0.33 MB, props.glb 0.02 MB and six WebP textures 1.9 MB. With the code (0.34 MB gzipped), the total is 2.6 MB.
+  - The KTX2 decoder (0.25 MB) and the night HDRI (1.6 MB) are only downloaded if they're used, and by default they aren't.
+- **Load time:** the first frame appears 0.6 s after opening the page from the local preview server. A 20 Mbit/s connection would add about 1 s for downloading.
+- **GPU memory estimate:** it's a worst case, because WebP textures are unpacked to full size on the GPU. KTX2 would cut the texture share by about 4×.
+  - Most of the 662 MB at Retina size is the half-float, multisampled render targets that the effects chain needs.
+
+**Estimate for the weakest target (Intel Iris Xe), not yet measured:**
+- **Basis:** a guess that the Iris Xe is roughly 3–5× slower than the M5 for this kind of fill-heavy scene.
+- **Predicted cost:**
+  - high with fake streaks: 11–19 ms
+  - medium with fake streaks: 7–12 ms
+  - low: 3–4 ms
+  - SSR on high: 25–40 ms
+- **What that would mean:** medium holds 60 fps, high is borderline, and SSR isn't usable.
+- **To confirm:** open `?lab=street` on that laptop, switch presets in the panel, and run `streetLab.benchmark()` in the console.
+
+**What we learned:**
+1. **The look is affordable.** Geometry isn't the cost: 43k triangles and under 80 draw calls are far inside the budget, thanks to instancing (one draw call per model part, however many copies).
+   - What costs time is pixels: resolution, multisampling and full-screen effects. The presets differ mainly in these.
+2. **Fake wet reflections beat screen-space reflections (SSR).**
+   - The streaks cost 0.1–0.25 ms. SSR adds 4–5 ms, triples the triangles and pushes draw calls to 206, over the 150 budget, because it redraws the reflective meshes into extra buffers.
+   - SSR also can't reflect anything that's off screen, which is exactly where the neon above the street is. The fake streaks reflect every light.
+3. **A reflection probe beats the downloaded HDRI.** Rendering our own street once at load gives reflections that match the scene, costs nothing per frame and downloads nothing.
+   - The real night photo was far too bright for wet, shiny surfaces and washed the image out.
+4. **Light pooling works.** 8 real lights shared among about 190 light sources looks fully lit, and handovers fade so lights never pop.
+5. **High-DPI screens are the risk, not the scene.** The same high preset costs 2× the time and 2× the memory at pixel ratio 1.5. A pixel-ratio cap of 1.5 is still right, but high-DPI screens also need the memory budget below.
+
+**Proposed budget update** (to replace the table above if we adopt this look):
+
+| Metric | Current target | Proposed target | Lab result (M5, 1080p, medium) |
+| --- | --- | --- | --- |
+| Frame rate (normal mode) | 60 fps at 1080p | 60 fps at 1080p, **and under 12 ms per frame** with `benchmark()` on the target laptop (leaves room for the simulation, audio and garbage collection) | 2.4 ms |
+| Frame rate (low-power mode) | Steady 30 fps | Unchanged | 0.8 ms per frame, capped at 30 fps |
+| Draw calls per frame | Under 150 | Unchanged | 78 |
+| Triangles on screen | Under 500k | **Under 300k** (the look comes from light and materials, not polygons) | 43k |
+| First download | Under 15 MB | Unchanged; **street-scene assets under 5 MB** | 2.2 MB |
+| Time to first frame | Under 5 s | Unchanged | 0.6 s (local) |
+| Memory | Under 500 MB | Under 500 MB **at 1080p**. On high-DPI screens, drop MSAA to 2× when the canvas is above 1080p | 232 MB (est.) |
+| Full-screen effects | Not set | **Bloom at half resolution, tone mapping and a LUT grade only; no SSR, SSAO or depth of field** | 3 passes |
+| Real lights | Not set | **At most 8 pooled point lights plus the headlights**, with a constant count so shaders never recompile | 4 on medium |
+
+**CLAUDE.md feel rules** (approved and applied in November 2026; they replace "Stylized low-poly, not realistic"):
+
+```markdown
+## Feel rules
+- Calm over exciting: no sudden stops, sharp cut-ins or fast camera moves.
+- Grounded, stylized realism: real proportions and physically based materials
+  (wet asphalt, glass, concrete), with simple shapes. Detail comes from light,
+  textures and shaders, not from triangles.
+- Night is the hero look: neon, haze and wet reflections. Neon breathes slowly and
+  never strobes or flashes.
+- Effects must earn their cost: no full-screen effect beyond bloom, tone mapping
+  and grading without a measurement in the lab (?lab=street).
+```
+
+**Default preset:** medium on integrated graphics, and high only if a first-run `benchmark()` comes in under 8 ms per frame. Switch to low automatically if frames stay slow for several seconds, as already planned.
+
 ## Build phases
 
 Ten phases, each ending in something you can run and see. Each phase is one or a few Claude Code sessions plus your review.
