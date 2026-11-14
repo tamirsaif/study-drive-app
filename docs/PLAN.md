@@ -291,13 +291,13 @@ Ten phases, each ending in something you can run and see. Each phase is one or a
 
 ### Phase 4: Timer, screens and saving
 
-- [ ] Setup screen with all MVP settings
-- [ ] Drive overlay with pause, resume, end, fullscreen and shortcuts
-- [ ] GPS screen on the dashboard with route and time left
-- [ ] Tab title countdown
-- [ ] Trip complete screen with stats and route map
-- [ ] localStorage for settings, audio levels and trip history
-- [ ] Correct behaviour when the tab is hidden for minutes, then shown again
+- [x] Setup screen with all MVP settings
+- [x] Drive overlay with pause, resume, end, fullscreen and shortcuts
+- [x] GPS screen on the dashboard with route and time left
+- [x] Tab title countdown
+- [x] Trip complete screen with stats and route map
+- [x] localStorage for settings, audio levels and trip history
+- [x] Correct behaviour when the tab is hidden for minutes, then shown again
 
 **Done when:** a full study session works end to end, including background tabs.
 

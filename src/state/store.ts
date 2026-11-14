@@ -12,9 +12,6 @@ export interface DriveStatus {
   speedKmh: number;
   signal: 'left' | 'right' | null;
   cameraMode: 'driver' | 'chase';
-  /** Seconds early (−) or late (+) once parked. */
-  arrivalError: number | null;
-  speedUp: number;
 }
 
 export const driveStore = createStore<DriveStatus>()(() => ({
@@ -23,6 +20,4 @@ export const driveStore = createStore<DriveStatus>()(() => ({
   speedKmh: 0,
   signal: null,
   cameraMode: 'driver',
-  arrivalError: null,
-  speedUp: 1,
 }));

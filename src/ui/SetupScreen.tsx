@@ -1,0 +1,157 @@
+import { useState } from 'react';
+import { useStore } from 'zustand';
+import { formatDuration } from '../lib/format';
+import type { RoutePreference } from '../sim/routing/randomWalk';
+import {
+  MAX_MINUTES,
+  MIN_MINUTES,
+  RADIO,
+  TIME_OF_DAY,
+  TRAFFIC,
+  WEATHER,
+} from '../state/persistence';
+import type { Session } from '../state/session';
+import { todayAndWeek } from '../state/totals';
+
+const PRESETS = [25, 50, 60, 90];
+
+const PREFERENCES: Array<[RoutePreference, string]> = [
+  ['normal', 'Normal'],
+  ['avoidHighways', 'Avoid highways'],
+  ['preferHighways', 'Prefer highways'],
+];
+
+const LABELS: Record<string, string> = {
+  off: 'Off',
+  light: 'Light',
+  heavy: 'Heavy',
+  clear: 'Clear',
+  rain: 'Rain',
+  fog: 'Fog',
+  morning: 'Morning',
+  afternoon: 'Afternoon',
+  sunset: 'Sunset',
+  night: 'Night',
+  lofi: 'Lo-fi',
+  jazz: 'Jazz',
+  ambient: 'Ambient',
+};
+
+/**
+ * Pick a study length and how the drive should feel, then start. Settings are saved
+ * as you change them. Options for features that aren't built yet are shown but greyed
+ * out, marked "coming soon".
+ */
+export function SetupScreen({ session }: { session: Session }) {
+  const settings = useStore(session.store, (s) => s.settings);
+  const history = useStore(session.store, (s) => s.history);
+  const [custom, setCustom] = useState(String(settings.minutes));
+  // Read the clock once when the screen opens; rendering must not depend on it changing.
+  const [openedAt] = useState(() => Date.now());
+  const today = todayAndWeek(history, openedAt).today;
+  const isPreset = PRESETS.includes(settings.minutes);
+
+  const setMinutes = (minutes: number): void => {
+    session.updateSettings({ minutes });
+    setCustom(String(minutes));
+  };
+
+  return (
+    <div className="screen setup">
+      <div className="card">
+        <h1>Road Trip Study</h1>
+        <p className="lead">Study while the car drives. It parks when your time is up.</p>
+
+        <section>
+          <h2>How long?</h2>
+          <div className="choices">
+            {PRESETS.map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={settings.minutes === m ? 'choice selected' : 'choice'}
+                onClick={() => setMinutes(m)}
+              >
+                {m} min
+              </button>
+            ))}
+            <label className={isPreset ? 'custom' : 'custom selected'}>
+              <input
+                type="number"
+                min={MIN_MINUTES}
+                max={MAX_MINUTES}
+                value={custom}
+                aria-label="Custom minutes"
+                onChange={(e) => setCustom(e.target.value)}
+                onBlur={() => setMinutes(Number(custom))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setMinutes(Number(custom));
+                }}
+              />
+              min
+            </label>
+          </div>
+        </section>
+
+        <section>
+          <h2>Route</h2>
+          <div className="choices">
+            {PREFERENCES.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={settings.preference === value ? 'choice selected' : 'choice'}
+                onClick={() => session.updateSettings({ preference: value })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="later">
+          <SoonSelect label="Traffic" value={settings.traffic} options={TRAFFIC} />
+          <SoonSelect label="Weather" value={settings.weather} options={WEATHER} />
+          <SoonSelect label="Time of day" value={settings.timeOfDay} options={TIME_OF_DAY} />
+          <SoonSelect label="Radio" value={settings.radio} options={RADIO} />
+        </section>
+
+        <button type="button" className="start" onClick={() => session.startTrip()}>
+          Start {settings.minutes}-minute trip
+        </button>
+        {today.trips > 0 && (
+          <p className="today">
+            Today: {formatDuration(today.seconds)} studied over {today.trips}{' '}
+            {today.trips === 1 ? 'trip' : 'trips'}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** A setting for a feature that's still being built: visible, but not changeable yet. */
+function SoonSelect({
+  label,
+  value,
+  options,
+}: {
+  label: string;
+  value: string;
+  options: readonly string[];
+}) {
+  return (
+    <label className="soon">
+      <span>
+        {label} <em>coming soon</em>
+      </span>
+      <select value={value} disabled>
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {LABELS[o] ?? o}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}

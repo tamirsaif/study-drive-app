@@ -1,5 +1,13 @@
+import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
+import { formatClock } from '../lib/format';
+import type { Session } from '../state/session';
 import { driveStore } from '../state/store';
+
+/** The controls fade out this long after the mouse stops moving (ms). */
+const HIDE_AFTER = 3000;
+/** "End trip" must be clicked twice within this time, so it's never ended by accident. */
+const CONFIRM_FOR = 4000;
 
 const PHASE_LABELS = {
   cruising: 'Driving',
@@ -8,36 +16,117 @@ const PHASE_LABELS = {
   parked: 'Parked',
 } as const;
 
-function clock(seconds: number): string {
-  const total = Math.ceil(seconds);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = String(total % 60).padStart(2, '0');
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
-}
-
 /**
- * A minimal heads-up display until Phase 4 brings the real screens: time left, what
- * the car is doing, and a hint for the chase camera. Reads only from the store.
+ * The controls while driving. Hidden by default so nothing distracts from studying;
+ * moving the mouse brings them back. Shortcuts: Space pause, F fullscreen, M mute,
+ * C camera.
  */
-export function DriveOverlay() {
+export function DriveOverlay({ session }: { session: Session }) {
+  const paused = useStore(session.store, (s) => s.paused);
+  const settings = useStore(session.store, (s) => s.settings);
   const status = useStore(driveStore);
+  const [visible, setVisible] = useState(true);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const hideTimer = useRef<number | undefined>(undefined);
+
+  // Show on mouse movement, hide again after a few quiet seconds.
+  useEffect(() => {
+    const show = (): void => {
+      setVisible(true);
+      window.clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => setVisible(false), HIDE_AFTER);
+    };
+    show();
+    window.addEventListener('mousemove', show);
+    window.addEventListener('pointerdown', show);
+    return () => {
+      window.removeEventListener('mousemove', show);
+      window.removeEventListener('pointerdown', show);
+      window.clearTimeout(hideTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!confirmEnd) return;
+    const timer = window.setTimeout(() => setConfirmEnd(false), CONFIRM_FOR);
+    return () => window.clearTimeout(timer);
+  }, [confirmEnd]);
+
+  // Keyboard shortcuts.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.target instanceof HTMLInputElement) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        session.togglePause();
+      } else if (e.key === 'f' || e.key === 'F') {
+        toggleFullscreen();
+      } else if (e.key === 'm' || e.key === 'M') {
+        session.updateSettings({ muted: !session.store.getState().settings.muted });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [session]);
+
+  const shown = visible || paused;
+
   return (
-    <div className="overlay">
-      <div className="overlay-time">{clock(status.timeLeft)}</div>
-      <div>
-        {PHASE_LABELS[status.phase]} · {status.speedKmh.toFixed(0)} km/h
-        {status.speedUp !== 1 && ` · ${status.speedUp}× speed`}
-      </div>
-      {status.arrivalError !== null && (
-        <div>
-          Parked {Math.abs(status.arrivalError).toFixed(1)} s{' '}
-          {status.arrivalError <= 0 ? 'early' : 'late'} ✓
+    <>
+      {paused && (
+        <div className="paused">
+          <div>Paused</div>
+          <small>Press Space or Resume to continue</small>
         </div>
       )}
-      <div className="overlay-hint">
-        Drag to look around · C: {status.cameraMode === 'driver' ? 'chase' : 'driver'} view
+      <div className={shown ? 'overlay' : 'overlay hidden'}>
+        <div className="overlay-time">{formatClock(status.timeLeft)}</div>
+        <div className="overlay-status">
+          {paused ? 'Paused' : `${PHASE_LABELS[status.phase]} · ${status.speedKmh.toFixed(0)} km/h`}
+        </div>
+        <div className="overlay-buttons">
+          <button type="button" onClick={() => session.togglePause()}>
+            {paused ? 'Resume' : 'Pause'}
+          </button>
+          <button
+            type="button"
+            className={confirmEnd ? 'danger' : ''}
+            onClick={() => (confirmEnd ? session.endTrip() : setConfirmEnd(true))}
+          >
+            {confirmEnd ? 'Really end?' : 'End trip'}
+          </button>
+          <button type="button" onClick={toggleFullscreen}>
+            Fullscreen
+          </button>
+        </div>
+        <label className="overlay-volume" title="Sound arrives in a later update">
+          <button
+            type="button"
+            onClick={() => session.updateSettings({ muted: !settings.muted })}
+            aria-label={settings.muted ? 'Unmute' : 'Mute'}
+          >
+            {settings.muted ? '🔇' : '🔊'}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.volume}
+            aria-label="Volume"
+            onChange={(e) => session.updateSettings({ volume: Number(e.target.value) })}
+          />
+        </label>
+        <div className="overlay-hint">
+          Space pause · F fullscreen · M mute · C{' '}
+          {status.cameraMode === 'driver' ? 'chase' : 'driver'} view · drag to look around
+        </div>
       </div>
-    </div>
+    </>
   );
+}
+
+function toggleFullscreen(): void {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void document.documentElement.requestFullscreen?.().catch(() => undefined);
 }
