@@ -2,14 +2,17 @@ import { useEffect, useRef } from 'react';
 import { SceneRenderer } from '../render/scene';
 import { DebugMap } from './DebugMap';
 
-/** Shows the 3D scene, or the 2D city debug map when opened with ?debug=map in dev. */
+/** Shows the 3D scene, or the 2D city debug map when opened with ?debug=map. */
 export function App() {
   return isDebugMapRequested() ? <DebugMap /> : <DriveScene />;
 }
 
-/** True for dev builds opened with ?debug=map. */
+/**
+ * True when the page was opened with ?debug=map. Allowed in production too so the map
+ * can be shown off; it's lazy-loaded, so normal visitors never download it.
+ */
 function isDebugMapRequested(): boolean {
-  return import.meta.env.DEV && new URLSearchParams(window.location.search).get('debug') === 'map';
+  return new URLSearchParams(window.location.search).get('debug') === 'map';
 }
 
 /** Hosts the 3D canvas. The engine is created here but React never touches Three.js. */

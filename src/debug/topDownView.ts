@@ -8,7 +8,7 @@ import type { Seed } from '../sim/rng';
 /**
  * A flat 2D map of the generated city for checking the generator by eye: blocks by
  * district, roads by type, lanes with direction arrows, turn curves, nodes and
- * parking spots. Plain Canvas 2D, dev builds only; it never feeds back into the sim.
+ * parking spots. Plain Canvas 2D, opened with ?debug=map; it never feeds back into the sim.
  */
 
 const DISTRICT_COLORS: Record<District, string> = {
