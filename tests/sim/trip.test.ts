@@ -47,14 +47,27 @@ describe('Trip', () => {
     expect(nearEnd.arrivalTime).toBe(reference.arrivalTime);
   });
 
-  it('draws the car smoothly between simulation steps', () => {
+  it('draws the car smoothly at 60 fps, not in 0.2 s jumps', () => {
+    // Simulate the real app: every frame, catch up to the clock, then ask where to draw.
     const trip = new Trip(base);
-    trip.advanceTo(100);
-    const a = trip.displayDistance(100);
-    const b = trip.displayDistance(100.1);
-    const c = trip.displayDistance(100.2);
-    expect(a).toBeLessThanOrEqual(b);
-    expect(b).toBeLessThanOrEqual(c);
+    const frame = 1 / 60;
+    let previous = -1;
+    const moves: number[] = [];
+    for (let t = 100; t < 110; t += frame) {
+      trip.advanceTo(t);
+      const shown = trip.displayDistance(t);
+      if (previous >= 0) moves.push(shown - previous);
+      previous = shown;
+    }
+    expect(trip.speed).toBeGreaterThan(2);
+    // A moving car must move on every frame, by about the same amount each time.
+    for (const move of moves) {
+      expect(move).toBeGreaterThan(0);
+      expect(move).toBeLessThan(25 * frame); // never faster than 25 m/s
+    }
+    const sorted = [...moves].sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)] as number;
+    expect(Math.max(...moves)).toBeLessThan(median * 2);
   });
 
   it('re-plans after a long early delay in a short trip and still lands on time', () => {

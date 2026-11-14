@@ -156,7 +156,10 @@ export class Trip {
   /** Distance to draw the car at, smoothly between the last two steps. */
   displayDistance(elapsed: number): number {
     if (this.phase === 'parked') return this.distance;
-    const alpha = clamp((elapsed - (this.time - STEP)) / STEP, 0, 1);
+    // The simulation is always at or just before `elapsed`, so the next step isn't known
+    // yet. Drawing one step (0.2 s) in the past lets us blend between two known steps,
+    // which is the standard fixed-timestep trick: smooth motion at any frame rate.
+    const alpha = clamp((elapsed - this.time) / STEP, 0, 1);
     return this.previousDistance + (this.distance - this.previousDistance) * alpha;
   }
 
