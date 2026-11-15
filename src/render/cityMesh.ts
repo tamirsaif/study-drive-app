@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { District } from '../sim/city/districts';
+import type { BlockUse, District } from '../sim/city/districts';
+import type { LandmarkKind } from '../sim/city/landmarks';
 import type { City } from '../sim/city/generateCity';
 import {
   distance,
@@ -14,6 +15,7 @@ import { halfWidth, LANE_WIDTH, SIDEWALK_WIDTH } from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
 import { createBuildingMaterial } from './buildingMaterial';
 import { buildCityProps } from './cityProps';
+import { buildLandmarks } from './landmarks';
 import { toWorld } from './coords';
 
 /**
@@ -38,7 +40,17 @@ const BUILDING_COLORS: Record<District, string> = {
 const ROOF_COLORS = ['#9a5b4b', '#6d5a50', '#5b6573', '#8a6a4a'];
 const GROUND_COLOR = '#8ea878';
 const SIDEWALK_COLOR = '#c9c7c0';
-const LOT_COLORS = { buildings: '#bdb7a8', park: '#6fa85a', parkingLot: '#62656c' } as const;
+const LOT_COLORS: Record<Exclude<BlockUse, 'landmark'> | LandmarkKind, string> = {
+  buildings: '#bdb7a8',
+  park: '#6fa85a',
+  parkingLot: '#62656c',
+  // Paving for squares and the stadium forecourt, grass round the pond and the wheel.
+  plaza: '#b9b3a6',
+  tower: '#a9a59d',
+  stadium: '#8f8d88',
+  pond: '#6fa85a',
+  wheel: '#7aa865',
+};
 
 /** Heights (m) of the layers, small steps apart so surfaces never flicker. */
 const Y = { ground: 0, patch: 0.015, road: 0.02, turn: 0.025, marking: 0.04 } as const;
@@ -63,6 +75,8 @@ export interface CityMesh {
   setNight(night: number): void;
   /** 0 (dry) to 1 (soaked): darker, shinier roads and ground. */
   setWet(wet: number): void;
+  /** Slow animation (landmark neon, Ferris wheels). `time` in seconds. */
+  update(time: number): void;
   dispose(): void;
 }
 
@@ -95,13 +109,19 @@ export function buildCityMesh(city: City): CityMesh {
   markings.receiveShadow = true;
   const buildings = buildingMeshes(city);
   const props = buildCityProps(city);
+  const landmarks = buildLandmarks(city.landmarks, BUILDING_BASE);
   group.add(roads, markings, blockSlabs(city), bridgePillars(city), buildings.group, props.group);
+  if (city.landmarks.length > 0) group.add(landmarks.group);
 
   return {
     group,
     setNight(night) {
       buildings.setNight(night);
       props.setNight(night);
+      landmarks.setNight(night);
+    },
+    update(time) {
+      landmarks.update(time);
     },
     setWet(wet) {
       roadMaterial.color.setScalar(1 - WET_DARKEN * wet);
@@ -112,6 +132,7 @@ export function buildCityMesh(city: City): CityMesh {
     },
     dispose() {
       props.dispose();
+      landmarks.dispose();
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
@@ -316,7 +337,8 @@ function blockSlabs(city: City): THREE.Group {
     sidewalks.setMatrixAt(i, boxMatrix(matrix, outer, 0, SIDEWALK_HEIGHT));
     sidewalks.setColorAt(i, color.set(SIDEWALK_COLOR));
     lots.setMatrixAt(i, boxMatrix(matrix, r, SIDEWALK_HEIGHT, BUILDING_BASE));
-    lots.setColorAt(i, color.set(LOT_COLORS[block.use]));
+    const surface = block.use === 'landmark' ? (block.landmark ?? 'plaza') : block.use;
+    lots.setColorAt(i, color.set(LOT_COLORS[surface]));
   });
   sidewalks.receiveShadow = true;
   lots.receiveShadow = true;

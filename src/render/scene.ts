@@ -218,6 +218,7 @@ export class SceneRenderer {
     if (this.trip) this.drawDrive(now, dt, this.trip);
     else this.drawPreview(now);
     this.followWithSun();
+    this.city.update(now / 1000);
     // The sky dome and the rain always surround the camera.
     this.sky.mesh.position.copy(this.view.camera.position);
     this.rain.update(now / 1000, this.view.camera.position, this.velocity);

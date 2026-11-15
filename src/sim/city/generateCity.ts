@@ -5,11 +5,20 @@ import { buildParking } from '../roads/parking';
 import { addNodeMovements, makeMovement } from '../roads/turns';
 import type { ParkingLot, ParkingSpot, RoadGraph } from '../roads/types';
 import { createRng, type Seed } from '../rng';
+import { placeLandmark, type Landmark } from './landmarks';
+import { layoutFromPlan, paintOf, planConfig, type CityPlan } from './plan';
 import { DEFAULT_CITY_CONFIG, type CityConfig } from './config';
 import { buildingsFor, type Building } from './buildings';
 import { assignDistricts, type Block } from './districts';
 import { buildProps, type Props } from './props';
-import { buildLayout, lineTypeOf, nodeKey, segmentEnds, segmentsAt } from './layout';
+import {
+  buildLayout,
+  lineTypeOf,
+  nodeKey,
+  segmentEnds,
+  segmentsAt,
+  type StreetLayout,
+} from './layout';
 
 export interface City {
   seed: Seed;
@@ -26,6 +35,8 @@ export interface City {
   lots: ParkingLot[];
   /** Trees, streetlights and parked cars. */
   props: Props;
+  /** Landmarks placed in the map editor (none in a random city). */
+  landmarks: Landmark[];
 }
 
 /**
@@ -39,6 +50,30 @@ export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFI
   const rng = createRng(seed);
   const layout = buildLayout(config, rng.fork('layout'));
   const blocks = assignDistricts(layout, config, rng.fork('districts'));
+  return buildCity(seed, config, layout, blocks);
+}
+
+/**
+ * Builds the city designed in the map editor. The plan must pass checkPlan first.
+ * Uses the same random streams as generateCity, so a plan made from a random city
+ * (planFromCity) rebuilds that city exactly.
+ */
+export function generateCityFromPlan(
+  plan: CityPlan,
+  baseConfig: CityConfig = DEFAULT_CITY_CONFIG,
+): City {
+  const config = planConfig(plan, baseConfig);
+  const rng = createRng(plan.seed);
+  const layout = layoutFromPlan(plan, config, rng.fork('layout'));
+  const blocks = assignDistricts(layout, config, rng.fork('districts'), (cells) =>
+    paintOf(plan, cells),
+  );
+  return buildCity(plan.seed, config, layout, blocks);
+}
+
+/** Everything after the street layout and districts: roads, buildings, parking, props. */
+function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks: Block[]): City {
+  const rng = createRng(seed);
   const buildings = buildingsFor(blocks, rng.fork('buildings'));
 
   // Street nodes: every lattice point that still has streets. Two streets = a bend.
@@ -79,7 +114,10 @@ export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFI
   }
 
   const parking = buildParking(graph, blocks, config.curbParkingChance, rng.fork('parking'));
-  const props = buildProps(blocks, parking.spots, rng.fork('props'));
+  const landmarks = blocks.flatMap((b) =>
+    b.use === 'landmark' && b.landmark ? [placeLandmark(b.landmark, b.id, b.lot)] : [],
+  );
+  const props = buildProps(blocks, parking.spots, rng.fork('props'), landmarks);
 
   return {
     seed,
@@ -93,6 +131,7 @@ export function generateCity(seed: Seed, config: CityConfig = DEFAULT_CITY_CONFI
     parking: parking.spots,
     lots: parking.lots,
     props,
+    landmarks,
   };
 }
 

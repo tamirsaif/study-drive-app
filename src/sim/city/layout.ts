@@ -73,31 +73,42 @@ export function lineTypeOf(layout: StreetLayout, key: string): LineType {
 }
 
 export function buildLayout(config: CityConfig, rng: Rng): StreetLayout {
+  const layout = fullGrid(config, rng);
+  const merged = mergeBlocks(layout, config, rng.fork('merges'));
+  layout.blocks = collectBlocks(layout, merged);
+  return layout;
+}
+
+/**
+ * Every street of the grid present and no blocks yet. Line positions and road types
+ * come from here for both random cities and map-editor plans, so a plan made from a
+ * random city keeps its exact street spacing.
+ */
+export function fullGrid(config: CityConfig, rng: Rng): StreetLayout {
   const { cols, rows } = config;
   const xs = lineCoordinates(cols, config, rng.fork('columns'));
   const ys = lineCoordinates(rows, config, rng.fork('rows'));
   // Arterials on every Nth interior line; the outer ring of streets stays local.
   const lineType = (index: number, count: number): LineType =>
     index > 0 && index < count && index % config.arterialEvery === 0 ? 'arterial' : 'local';
-
-  const segments = new Set<string>();
-  for (let j = 0; j <= rows; j++) for (let i = 0; i < cols; i++) segments.add(hKey(i, j));
-  for (let i = 0; i <= cols; i++) for (let j = 0; j < rows; j++) segments.add(vKey(i, j));
-
-  const layout: StreetLayout = {
+  return {
     cols,
     rows,
     xs,
     ys,
     verticalLines: Array.from({ length: cols + 1 }, (_, i) => lineType(i, cols)),
     horizontalLines: Array.from({ length: rows + 1 }, (_, j) => lineType(j, rows)),
-    segments,
+    segments: new Set(allSegments(cols, rows)),
     blocks: [],
   };
+}
 
-  const merged = mergeBlocks(layout, config, rng.fork('merges'));
-  layout.blocks = collectBlocks(layout, merged);
-  return layout;
+/** Keys of every street segment in a full cols × rows grid. */
+export function allSegments(cols: number, rows: number): string[] {
+  const keys: string[] = [];
+  for (let j = 0; j <= rows; j++) for (let i = 0; i < cols; i++) keys.push(hKey(i, j));
+  for (let i = 0; i <= cols; i++) for (let j = 0; j < rows; j++) keys.push(vKey(i, j));
+  return keys;
 }
 
 /** Positions of the grid lines: random block widths, then shifted so the city is centred. */
@@ -155,7 +166,7 @@ function mergeBlocks(layout: StreetLayout, config: CityConfig, rng: Rng): CellRa
   return merged;
 }
 
-function cellsOf(range: CellRange): Array<[number, number]> {
+export function cellsOf(range: CellRange): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   for (let r = range.r0; r <= range.r1; r++)
     for (let c = range.c0; c <= range.c1; c++) out.push([c, r]);
@@ -163,7 +174,7 @@ function cellsOf(range: CellRange): Array<[number, number]> {
 }
 
 /** Street segments strictly inside a group of cells (the ones a merge removes). */
-function innerSegments(range: CellRange): string[] {
+export function innerSegments(range: CellRange): string[] {
   const out: string[] = [];
   for (let i = range.c0 + 1; i <= range.c1; i++)
     for (let j = range.r0; j <= range.r1; j++) out.push(vKey(i, j));
@@ -188,6 +199,20 @@ function hasDeadEnd(layout: StreetLayout, removed: string[]): boolean {
  * other segment at that point except going straight back.
  */
 function streetsConnected(layout: StreetLayout): boolean {
+  const { count, successors } = directedStreets(layout);
+  return isStronglyConnected(count, successors);
+}
+
+/**
+ * The streets as directed items for connectivity checks: item 2n drives segment
+ * keys[n] from its first end to its second, item 2n+1 drives it back. From the end of
+ * an item you may continue onto any other segment there, but never straight back.
+ */
+export function directedStreets(layout: StreetLayout): {
+  keys: string[];
+  count: number;
+  successors: (item: number) => number[];
+} {
   const keys = [...layout.segments];
   const index = new Map(keys.map((k, n) => [k, n]));
   // Directed item 2n goes from end A to end B of segment n; 2n+1 goes back.
@@ -205,11 +230,11 @@ function streetsConnected(layout: StreetLayout): boolean {
     }
     return out;
   };
-  return isStronglyConnected(keys.length * 2, successors);
+  return { keys, count: keys.length * 2, successors };
 }
 
 /** Every merged group plus every untouched single cell, in a stable order. */
-function collectBlocks(layout: StreetLayout, merged: CellRange[]): CellRange[] {
+export function collectBlocks(layout: StreetLayout, merged: CellRange[]): CellRange[] {
   const covered = new Set<string>();
   for (const range of merged) for (const [c, r] of cellsOf(range)) covered.add(`${c}:${r}`);
   const blocks = [...merged];

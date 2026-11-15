@@ -1,5 +1,7 @@
 import { formatClock } from '../lib/format';
-import { generateCity } from '../sim/city/generateCity';
+import { generateCity, type City } from '../sim/city/generateCity';
+import { checkPlan } from '../sim/city/planCheck';
+import { loadCityChoice, loadPlan, saveCityChoice, type CityChoice } from './cityPlanStorage';
 import { createSession, type Session, type SessionState } from './session';
 
 /**
@@ -12,12 +14,50 @@ const APP_NAME = 'Road Trip';
 
 let instance: Session | null = null;
 
+/** Which city this page is driving, and whether a city from the map editor can be driven. */
+export interface CityInfo {
+  choice: CityChoice;
+  /** Name of your saved city, or null if there is none. */
+  myCityName: string | null;
+  /** False when the saved city still has problems to fix in the editor. */
+  myCityReady: boolean;
+}
+
+let cityInfo: CityInfo = { choice: 'random', myCityName: null, myCityReady: false };
+
+export function currentCity(): CityInfo {
+  return cityInfo;
+}
+
+/**
+ * Switches between the random city and yours. The city is built once per page, so
+ * this saves the choice and reloads.
+ */
+export function chooseCity(choice: CityChoice): void {
+  saveCityChoice(window.localStorage, choice);
+  window.location.reload();
+}
+
+/** Your city from the map editor if you chose it and it has no problems, else the seeded one. */
+function pickCity(params: URLSearchParams): City {
+  const storage = window.localStorage;
+  const plan = loadPlan(storage);
+  const mine = plan ? checkPlan(plan).city : null;
+  const choice = loadCityChoice(storage);
+  cityInfo = {
+    choice: choice === 'mine' && mine ? 'mine' : 'random',
+    myCityName: plan?.name ?? null,
+    myCityReady: mine !== null,
+  };
+  return cityInfo.choice === 'mine' && mine ? mine : generateCity(params.get('seed') ?? '1');
+}
+
 export function appSession(): Session {
   if (instance) return instance;
   const params = new URLSearchParams(window.location.search);
   const speed = Number(params.get('speed'));
   instance = createSession({
-    city: generateCity(params.get('seed') ?? '1'),
+    city: pickCity(params),
     storage: window.localStorage,
     now: () => performance.now(),
     wallClock: () => Date.now(),

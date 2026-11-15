@@ -2,10 +2,15 @@ import { rectCenter, type Rect } from '../geometry';
 import { halfWidth, SIDEWALK_WIDTH } from '../roads/profiles';
 import type { Rng } from '../rng';
 import type { CityConfig } from './config';
+import type { LandmarkKind } from './landmarks';
 import type { CellRange, StreetLayout } from './layout';
 
-export type District = 'downtown' | 'commercial' | 'residential' | 'suburban';
-export type BlockUse = 'buildings' | 'park' | 'parkingLot';
+export const DISTRICTS = ['downtown', 'commercial', 'residential', 'suburban'] as const;
+export type District = (typeof DISTRICTS)[number];
+export type BlockUse = 'buildings' | 'park' | 'parkingLot' | 'landmark';
+
+/** What the map editor lets you put on a block. */
+export type BlockPaint = District | 'park' | 'parkingLot' | LandmarkKind;
 
 export interface Block {
   id: number;
@@ -16,6 +21,8 @@ export interface Block {
   lot: Rect;
   district: District;
   use: BlockUse;
+  /** Which landmark stands here when use is 'landmark', otherwise null. */
+  landmark: LandmarkKind | null;
 }
 
 /**
@@ -23,8 +30,16 @@ export interface Block {
  * with a little noise so the rings look organic: downtown in the middle, then shops,
  * then apartments, then houses at the edge. A few large merged blocks near the edge
  * become parks, and a few merged blocks closer in become parking lots.
+ *
+ * With `paintOf` (a map-editor plan), each painted block gets what was painted on it
+ * and no parks or parking lots are added at random: the plan decides those.
  */
-export function assignDistricts(layout: StreetLayout, config: CityConfig, rng: Rng): Block[] {
+export function assignDistricts(
+  layout: StreetLayout,
+  config: CityConfig,
+  rng: Rng,
+  paintOf?: (cells: CellRange) => BlockPaint | undefined,
+): Block[] {
   const width = (layout.xs[layout.cols] as number) - (layout.xs[0] as number);
   const height = (layout.ys[layout.rows] as number) - (layout.ys[0] as number);
   const avgBlock = (config.minBlockSize + config.maxBlockSize) / 2;
@@ -43,8 +58,17 @@ export function assignDistricts(layout: StreetLayout, config: CityConfig, rng: R
       lot: blockLot(layout, cells, bounds),
       district: districtAt(d),
       use: 'buildings',
-    };
+      landmark: null,
+    } satisfies Block;
   });
+
+  if (paintOf) {
+    for (const block of blocks) {
+      const paint = paintOf(block.cells);
+      if (paint) applyPaint(block, paint);
+    }
+    return blocks;
+  }
 
   const area = (b: Block): number => (b.cells.c1 - b.cells.c0 + 1) * (b.cells.r1 - b.cells.r0 + 1);
   const isMerged = (b: Block): boolean => area(b) > 1;
@@ -77,6 +101,18 @@ export function assignDistricts(layout: StreetLayout, config: CityConfig, rng: R
   for (const b of lots) b.use = 'parkingLot';
 
   return blocks;
+}
+
+/** Sets a block to what the editor painted on it. Landmarks keep the auto district. */
+function applyPaint(block: Block, paint: BlockPaint): void {
+  if ((DISTRICTS as readonly string[]).includes(paint)) {
+    block.district = paint as District;
+  } else if (paint === 'park' || paint === 'parkingLot') {
+    block.use = paint;
+  } else {
+    block.use = 'landmark';
+    block.landmark = paint as LandmarkKind;
+  }
 }
 
 function districtAt(d: number): District {

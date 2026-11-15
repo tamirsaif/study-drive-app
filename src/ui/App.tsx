@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { useStore } from 'zustand';
 import { appSession } from '../state/app';
 import { BreakScreen } from './BreakScreen';
@@ -8,12 +9,22 @@ import { SetupScreen } from './SetupScreen';
 import { StreetLab } from './StreetLab';
 import { TripComplete } from './TripComplete';
 
+// Loaded only when opened, so the study app doesn't download the editor.
+const CityEditor = lazy(() => import('./CityEditor'));
+
 /**
- * Shows the study app, the 2D city debug map (?debug=map), or the single-street
- * night test (?lab=street).
+ * Shows the study app, the map editor (?editor), the 2D city debug map (?debug=map),
+ * or the single-street night test (?lab=street).
  */
 export function App() {
   if (isDebugMapRequested()) return <DebugMap />;
+  if (new URLSearchParams(window.location.search).has('editor')) {
+    return (
+      <Suspense fallback={null}>
+        <CityEditor />
+      </Suspense>
+    );
+  }
   if (new URLSearchParams(window.location.search).get('lab') === 'street') return <StreetLab />;
   return <StudyApp />;
 }

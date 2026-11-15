@@ -13,6 +13,7 @@ import {
   TRAFFIC,
   WEATHER,
 } from '../state/persistence';
+import { chooseCity, currentCity } from '../state/app';
 import type { Session } from '../state/session';
 import { todayAndWeek } from '../state/totals';
 
@@ -112,6 +113,8 @@ export function SetupScreen({ session }: { session: Session }) {
           </div>
         </section>
 
+        <CityChoice />
+
         <section className="later">
           <Select
             label="Traffic"
@@ -145,6 +148,42 @@ export function SetupScreen({ session }: { session: Session }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Random city or the one you designed in the map editor, plus a link to the editor. */
+function CityChoice() {
+  const info = currentCity();
+  const editorUrl = `${window.location.pathname}?editor`;
+  return (
+    <section>
+      <h2>City</h2>
+      <div className="choices">
+        <button
+          type="button"
+          className={info.choice === 'random' ? 'choice selected' : 'choice'}
+          onClick={() => info.choice !== 'random' && chooseCity('random')}
+        >
+          Random city
+        </button>
+        <button
+          type="button"
+          className={info.choice === 'mine' ? 'choice selected' : 'choice'}
+          disabled={!info.myCityReady}
+          title={
+            info.myCityName && !info.myCityReady
+              ? 'Your city has problems to fix in the map editor first'
+              : undefined
+          }
+          onClick={() => info.choice !== 'mine' && chooseCity('mine')}
+        >
+          {info.myCityName ?? 'My city'}
+        </button>
+        <a className="choice editor-link" href={editorUrl}>
+          {info.myCityName ? 'Edit map' : 'Design a city'}
+        </a>
+      </div>
+    </section>
   );
 }
 

@@ -3,6 +3,7 @@ import { SIDEWALK_WIDTH } from '../roads/profiles';
 import type { ParkingSpot } from '../roads/types';
 import type { Rng } from '../rng';
 import type { Block } from './districts';
+import { onLandmark, type Landmark } from './landmarks';
 
 /**
  * Street furniture and life: trees, streetlights and parked cars. Placed here (not in
@@ -42,6 +43,9 @@ export interface Props {
 const PARK_TREE_SPACING = 11;
 /** Street trees along residential and suburban sidewalks (m apart). */
 const STREET_TREE_SPACING = 14;
+/** Plazas: trees this far in from the lot edge, this far apart (m). */
+const PLAZA_TREE_INSET = 5;
+const PLAZA_TREE_SPACING = 12;
 /** Streetlights along every block's sidewalk (m apart). */
 const LIGHT_SPACING = 32;
 /** Keep props this far from block corners, clear of crossings (m). */
@@ -54,6 +58,7 @@ export function buildProps(
   blocks: readonly Block[],
   parking: readonly ParkingSpot[],
   rng: Rng,
+  landmarks: readonly Landmark[] = [],
 ): Props {
   const trees: Tree[] = [];
   const lights: StreetLight[] = [];
@@ -62,7 +67,9 @@ export function buildProps(
 
   for (const block of blocks) {
     const lot = block.lot;
-    if (block.use === 'park') {
+    // A pond park is a park with water in the middle: same trees, none in the pond.
+    const pond = landmarks.find((l) => l.blockId === block.id && l.kind === 'pond');
+    if (block.use === 'park' || pond) {
       // A loose grid with jitter and gaps reads as a natural park.
       const inset = 4;
       for (let x = lot.minX + inset; x <= lot.maxX - inset; x += PARK_TREE_SPACING) {
@@ -72,14 +79,22 @@ export function buildProps(
           const keep = treeRng.chance(0.7);
           const height = treeRng.range(6, 11);
           if (!keep) continue;
-          trees.push({
-            pos: {
-              x: clamp(x + jitterX, lot.minX + 2, lot.maxX - 2),
-              y: clamp(y + jitterY, lot.minY + 2, lot.maxY - 2),
-            },
-            height,
-            radius: height * 0.32,
-          });
+          const pos = {
+            x: clamp(x + jitterX, lot.minX + 2, lot.maxX - 2),
+            y: clamp(y + jitterY, lot.minY + 2, lot.maxY - 2),
+          };
+          if (pond && onLandmark(pond, pos, 4)) continue;
+          trees.push({ pos, height, radius: height * 0.32 });
+        }
+      }
+    }
+
+    // A plaza gets a square of trees round its edge, leaving the middle open.
+    if (landmarks.some((l) => l.blockId === block.id && l.kind === 'plaza')) {
+      for (const side of sides(shrinkRect(lot, PLAZA_TREE_INSET))) {
+        for (const { pos } of along(side, PLAZA_TREE_SPACING, PLAZA_TREE_SPACING / 2)) {
+          const height = treeRng.range(6, 8);
+          trees.push({ pos, height, radius: height * 0.3 });
         }
       }
     }
@@ -167,5 +182,7 @@ const expand = (r: Rect, by: number): Rect => ({
   minY: r.minY - by,
   maxY: r.maxY + by,
 });
+
+const shrinkRect = (r: Rect, by: number): Rect => expand(r, -by);
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
