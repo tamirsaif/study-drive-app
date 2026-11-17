@@ -25,6 +25,7 @@ import { GpsScreen } from './gpsScreen';
 import { photoSpots, timeOfDaySpot, type PhotoSpot } from './photoSpots';
 import { Rain } from './rain';
 import { SHADOW_ONLY_LAYER, ShadowCasters } from './shadowCasters';
+import { PeopleView } from './people/peopleView';
 import { TrafficView } from './traffic';
 import { TrafficLightsView } from './trafficLights';
 import { environmentFor, type Environment } from './weather';
@@ -77,6 +78,8 @@ export class SceneRenderer {
   private readonly gps: GpsScreen;
   /** AI cars (drives with traffic only) and the traffic lights (always). */
   private readonly trafficView: TrafficView | null;
+  /** People on the sidewalks (drives with pedestrians only). */
+  private readonly peopleView: PeopleView | null;
   private readonly lightsView: TrafficLightsView;
   /** Draws only nearby buildings, trees and poles into the sun's shadows. */
   private readonly shadowCasters: ShadowCasters;
@@ -150,6 +153,7 @@ export class SceneRenderer {
     this.city = buildCityMesh(city);
     const world = this.trip?.traffic ?? null;
     this.trafficView = world ? new TrafficView(world) : null;
+    this.peopleView = world?.people ? new PeopleView(world.people) : null;
     this.previewSignals = world ? null : signalPlansFor(city).map((plan) => new Signal(plan));
     this.lightsView = new TrafficLightsView(city, world?.signals ?? this.previewSignals ?? []);
     this.car = buildCar();
@@ -164,6 +168,7 @@ export class SceneRenderer {
     this.car.group.rotation.order = 'YXZ';
     this.scene.add(this.city.group, this.car.group, this.rain.mesh, this.lightsView.group);
     if (this.trafficView) this.scene.add(this.trafficView.group);
+    if (this.peopleView) this.scene.add(this.peopleView.group);
     this.shadowCasters = new ShadowCasters([this.city.group, this.lightsView.group], SHADOW_RANGE);
     this.scene.add(this.shadowCasters.group);
     this.view = new DriverCamera(canvas);
@@ -198,6 +203,7 @@ export class SceneRenderer {
       void this.attachStats();
       (window as unknown as { sceneCity?: unknown }).sceneCity = city;
       (window as unknown as { sceneCar?: unknown }).sceneCar = this.car;
+      (window as unknown as { scenePeople?: unknown }).scenePeople = world?.people ?? null;
       (window as unknown as { sceneGraph?: unknown }).sceneGraph = this.scene;
       // Draws one frame now, even while the tab is hidden (for measuring).
       (window as unknown as { sceneFrame?: unknown }).sceneFrame = (): void => this.frame();
@@ -289,6 +295,7 @@ export class SceneRenderer {
     this.stats?.dom.remove();
     this.city.dispose();
     this.trafficView?.dispose();
+    this.peopleView?.dispose();
     this.shadowCasters.dispose();
     this.lightsView.dispose();
     this.car.dispose();
@@ -347,6 +354,8 @@ export class SceneRenderer {
     fog.far = p.fogFar;
     this.city.setNight(p.night);
     this.trafficView?.setNight(p.night);
+    this.peopleView?.setNight(p.night);
+    this.peopleView?.setRain(env.rain > 0);
     this.car.setNight(p.night);
     this.headlights.intensity = p.night * 30;
     this.bloom.strength = p.bloomStrength;
@@ -392,12 +401,9 @@ export class SceneRenderer {
 
     const s = trip.displayDistance(t);
     const pose = poseAt(trip.route, s, trip.speed);
-    // Other cars are drawn the same fraction of a step behind as the player's car.
-    this.trafficView?.update(
-      Math.min(1, Math.max(0, (t - trip.time) / STEP)),
-      this.view.camera.position,
-      dt,
-    );
+    // Other cars and people are drawn the same fraction of a step behind as the car.
+    const alpha = Math.min(1, Math.max(0, (t - trip.time) / STEP));
+    this.trafficView?.update(alpha, this.view.camera.position, dt);
     if (trip.traffic) this.lightsView.update(trip.traffic.signals);
     const signal = trip.phase === 'parked' ? null : turnSignalAt(trip.route, s);
     this.car.group.position.set(...toWorld(pose.pos, pose.height));
@@ -409,6 +415,17 @@ export class SceneRenderer {
     const timeLeft = Math.max(0, trip.duration - t);
     this.gps.update(now, trip.route, s, pose.heading, timeLeft, trip.phase !== 'cruising');
     this.view.update(dt, this.car.group, pose, this.accel);
+    if (this.debugView) {
+      // Dev tool (sceneLook): a fixed camera instead of the driver's view. The camera
+      // may ride inside the car, so the eye is turned into the car's own coordinates.
+      const [eye, target] = this.debugView;
+      const camera = this.view.camera;
+      camera.parent?.updateMatrixWorld();
+      camera.position.copy(camera.parent ? camera.parent.worldToLocal(eye.clone()) : eye);
+      camera.lookAt(target);
+    }
+    // After the camera has moved: people out of its view aren't drawn.
+    this.peopleView?.update(alpha, this.view.camera, now / 1000);
     // Forward is the car's −z axis.
     const speed = trip.phase === 'parked' ? 0 : trip.speed;
     this.car.group.getWorldDirection(this.velocity).multiplyScalar(-speed);

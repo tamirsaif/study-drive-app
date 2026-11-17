@@ -82,6 +82,7 @@ export function runTrafficGrid(
   traffic: TrafficLevel,
   seeds: number,
   preferences: readonly RoutePreference[] = ROUTE_PREFERENCES,
+  pedestrians = 0,
 ): GridRow[] {
   const rows: GridRow[] = [];
   for (let seed = 0; seed < seeds; seed++) {
@@ -92,6 +93,7 @@ export function runTrafficGrid(
         preference,
         seed: 1000 + seed,
         traffic,
+        pedestrians,
       });
       rows.push({ seed, minutes, preference, result });
     }

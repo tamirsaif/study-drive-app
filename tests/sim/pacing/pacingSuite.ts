@@ -55,9 +55,11 @@ export function describeTrafficGrid(
   traffic: TrafficLevel,
   seeds: number,
   preferences: readonly RoutePreference[] = ROUTE_PREFERENCES,
+  pedestrians = 0,
 ): void {
-  describe(`pacing in ${traffic} traffic: ${minutes}-minute trips`, () => {
-    const rows = runTrafficGrid(minutes, traffic, seeds, preferences);
+  const people = pedestrians > 0 ? ' with pedestrians' : '';
+  describe(`pacing in ${traffic} traffic${people}: ${minutes}-minute trips`, () => {
+    const rows = runTrafficGrid(minutes, traffic, seeds, preferences, pedestrians);
     const label = (r: GridRow) => `seed ${r.seed} ${r.preference}`;
 
     it(`runs ${seeds} seeds × ${preferences.length} preferences, with real stops`, () => {

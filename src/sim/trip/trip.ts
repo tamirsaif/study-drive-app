@@ -93,6 +93,11 @@ export interface TripOptions {
   delays?: readonly Delay[];
   /** Other cars and traffic lights. Leave out for an empty city with no lights. */
   traffic?: TrafficLevel;
+  /**
+   * People on the sidewalks (needs `traffic`): 1 is a normal day, less is quieter,
+   * 0 or left out is nobody.
+   */
+  pedestrians?: number;
 }
 
 export interface TripStats {
@@ -183,7 +188,12 @@ export class Trip {
     this.pendingDelays = [...(options.delays ?? [])].sort((a, b) => a.at - b.at);
     // A forked stream: traffic never changes which route the trip takes.
     this.traffic = options.traffic
-      ? new TrafficWorld(options.city, options.traffic, rng.fork('traffic'))
+      ? new TrafficWorld(
+          options.city,
+          options.traffic,
+          rng.fork('traffic'),
+          options.pedestrians ?? 0,
+        )
       : null;
   }
 

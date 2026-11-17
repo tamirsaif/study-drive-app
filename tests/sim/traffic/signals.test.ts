@@ -94,3 +94,32 @@ describe('traffic lights', () => {
     expect(colors.slice(400).some(([, b]) => b === 'green')).toBe(true);
   });
 });
+
+describe('red time left (for pedestrians)', () => {
+  it('counts down to the moment the light really turns green', () => {
+    for (const plan of plans.slice(0, 10)) {
+      const signal = new Signal(plan, 0);
+      for (const group of [0, 1] as const) {
+        const edge = at(plan.groups[group], 0);
+        const check = new Signal(plan, 0);
+        for (let t = 0; t < cycleLength(plan) * 2; t += DT) {
+          const left = check.redTimeLeft(edge);
+          const color = check.colorFor(edge);
+          if (color !== 'red') {
+            expect(left).toBe(0);
+          } else {
+            // Stepping forward by (just under) the time left, it's still red...
+            const probe = new Signal(plan, 0);
+            probe.syncTo(t + left - 0.3);
+            expect(probe.colorFor(edge)).toBe('red');
+            // ...and just after, it's green.
+            probe.syncTo(t + left + 0.3);
+            expect(probe.colorFor(edge)).toBe('green');
+          }
+          check.step(DT);
+        }
+      }
+      expect(signal.redTimeLeft(-1)).toBe(0);
+    }
+  });
+});

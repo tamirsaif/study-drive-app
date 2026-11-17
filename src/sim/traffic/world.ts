@@ -1,6 +1,8 @@
 import type { City } from '../city/generateCity';
 import { at, distance, type Vec2 } from '../geometry';
 import { brakingCap } from '../pacing/controller';
+import { PedestrianWorld, type CrossingGate } from '../pedestrians/walkers';
+import type { Crossing } from '../pedestrians/network';
 import type { RoadType } from '../roads/types';
 import type { Rng } from '../rng';
 import { PULL_LENGTH, type Route } from '../routing/route';
@@ -81,6 +83,8 @@ const AI_MIN_GAP = 2.5;
 export const AI_MAX_DECEL = 3.5;
 /** Where cars stop before the end of their lane: centre this far back (m). */
 const STOP_BACK = CAR_LENGTH / 2 + 0.5;
+/** Cars don't start toward a crossing people want to use if they'd arrive this soon (s). */
+const PEDESTRIAN_GAP = 7;
 /** Decisions about an intersection are made this far out, beyond braking distance (m). */
 const DECISION_EXTRA = 12;
 /**
@@ -147,8 +151,10 @@ interface PlayerTurn {
   end: number;
 }
 
-export class TrafficWorld {
+export class TrafficWorld implements CrossingGate {
   readonly level: TrafficLevel;
+  /** People on the sidewalks and crossings, or null when there are none. */
+  readonly people: PedestrianWorld | null;
   readonly cars: AiCar[] = [];
   readonly signals: Signal[] = [];
   readonly config: TrafficConfig;
@@ -199,7 +205,10 @@ export class TrafficWorld {
   private filled = false;
   private suspended = false;
 
-  constructor(city: City, level: TrafficLevel, rng: Rng) {
+  /**
+   * @param pedestrians how busy the sidewalks are (1 = a normal day, 0 = nobody).
+   */
+  constructor(city: City, level: TrafficLevel, rng: Rng, pedestrians = 0) {
     this.city = city;
     this.level = level;
     this.rng = rng;
@@ -240,6 +249,9 @@ export class TrafficWorld {
       cumulative.push(total);
     }
     this.spawnCumulative = Float64Array.from(cumulative);
+    // Its own random stream: people never change what the cars do by themselves.
+    this.people =
+      pedestrians > 0 ? new PedestrianWorld(city, pedestrians, rng.fork('people')) : null;
   }
 
   get activeCount(): number {
@@ -256,6 +268,7 @@ export class TrafficWorld {
   setCarsSuspended(suspended: boolean): void {
     if (suspended === this.suspended) return;
     this.suspended = suspended;
+    this.people?.setSuspended(suspended);
     if (suspended) {
       for (const car of this.cars) if (car.active) this.recycle(car);
     } else {
@@ -296,6 +309,10 @@ export class TrafficWorld {
     this.updatePlayerTurns(player);
     for (const s of this.signals) s.step(dt);
     this.snapshot(player);
+    if (this.people) {
+      const { pos, heading } = player.route.sample(player.distance);
+      this.people.step(dt, pos, heading, this);
+    }
     this.playerDecide(player);
     for (const car of this.cars) {
       car.prevTrack = car.track;
@@ -483,6 +500,43 @@ export class TrafficWorld {
   }
 
   // ---------------------------------------------------------------------------------
+  // Pedestrians
+
+  /**
+   * May people step onto crossing c, needing it for `seconds`? Only if no car will
+   * drive over it in that time: at a light, the street must stay red that long; no car
+   * may be booked for (or about to ask for) a turn over it; and no car may be on the
+   * zebra itself. In the final minutes the player's next turns are kept free too.
+   */
+  crossingClear(c: Crossing, seconds: number): boolean {
+    const signal = this.signalAt.get(c.node);
+    if (signal && signal.redTimeLeft(c.edge) < seconds) return false;
+    for (const m of c.movements) {
+      if ((this.holders[m] ?? 0) > 0) return false;
+      if ((this.eta[m] ?? Infinity) < PEDESTRIAN_GAP) return false;
+      if (this.urgent && this.claimed.has(m)) return false;
+    }
+    // The zebra lies just past the stop line, in the junction. Cars on their turns are
+    // counted above (holders); this catches a nose past the line or a tail still in the
+    // junction after a turn.
+    const half = CAR_LENGTH / 2;
+    const edges = this.city.graph.edges;
+    for (let lane = 0; lane < at(edges, c.edge).lanes; lane++) {
+      const track = this.tracks.laneTrack(c.edge, lane);
+      const len = this.tracks.get(track).length;
+      for (const e of this.occ[track] ?? []) {
+        if (this.entU[e]! + half > len - 0.2) return false;
+      }
+    }
+    for (let lane = 0; lane < at(edges, c.twin).lanes; lane++) {
+      for (const e of this.occ[this.tracks.laneTrack(c.twin, lane)] ?? []) {
+        if (this.entU[e]! - half < 0.3) return false;
+      }
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------------
   // Intersections
 
   /**
@@ -502,8 +556,12 @@ export class TrafficWorld {
     if (signal) {
       const color = signal.colorFor(movement.fromEdge);
       if (color === 'red') return false;
-      if (color === 'yellow' && (v * v) / (2 * AI_COMFORT_DECEL) < toEnd - STOP_BACK) return false;
+      if (color === 'yellow' && (v * v) / (2 * AI_COMFORT_DECEL) < toEnd - STOP_BACK) {
+        return false;
+      }
     }
+    // People on a zebra this turn drives over: wait for them.
+    if (this.people?.blocksMovement(m)) return false;
     const crosses = this.junctions.crosses[m] ?? [];
     const merges = this.junctions.merges[m] ?? [];
     if (!isPlayer && this.urgent) {

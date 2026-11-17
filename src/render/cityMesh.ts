@@ -18,7 +18,16 @@ import {
 } from '../sim/geometry';
 import { LOT_SPOT_DEPTH, LOT_SPOT_WIDTH } from '../sim/roads/parking';
 import { liftAt, RAMP_DECK } from '../sim/roads/bridges';
-import { halfWidth, LANE_WIDTH, SIDEWALK_WIDTH } from '../sim/roads/profiles';
+import { hasCrosswalk, zebraStrip } from '../sim/roads/crosswalks';
+import {
+  CAR_PARK_TOP,
+  DRIVEWAY_WIDTH,
+  halfWidth,
+  LANE_WIDTH,
+  PROFILES,
+  SIDEWALK_HEIGHT,
+  SIDEWALK_WIDTH,
+} from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
 import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
 import { buildBillboards } from './billboards';
@@ -64,13 +73,8 @@ const LOT_COLORS: Record<Exclude<BlockUse, 'landmark'> | LandmarkKind, string> =
 
 /** Heights (m) of the layers, small steps apart so surfaces never flicker. */
 const Y = { ground: 0, patch: 0.015, road: 0.02, turn: 0.025, ramp: 0.03, marking: 0.04 } as const;
-const SIDEWALK_HEIGHT = 0.15;
 const LOT_SURFACE = 0.02;
 const BUILDING_BASE = SIDEWALK_HEIGHT + LOT_SURFACE;
-/** Car parks sit at road level (cars drive in), just above the road surface (m). */
-const CAR_PARK_TOP = 0.03;
-/** The gap left in the sidewalk for a car park's driveway (m). */
-const DRIVEWAY_WIDTH = 8;
 /** Painted bay lines: width, and how high above the car park surface (m). */
 const BAY_LINE_HALF_WIDTH = 0.06;
 const BAY_LINE_Y = CAR_PARK_TOP + 0.012;
@@ -78,11 +82,11 @@ const BAY_LINE_Y = CAR_PARK_TOP + 0.012;
 const DASH = 3;
 const DASH_GAP = 6;
 const MARK_HALF_WIDTH = 0.07;
-/** Zebra crossings: stripe width, gap, and how far before the junction they sit (m). */
+/** Zebra crossings: stripe width and gap (m). Where they sit is in sim/roads/crosswalks. */
 const ZEBRA_STRIPE = 0.5;
 const ZEBRA_GAP = 0.6;
-const ZEBRA_FROM_END = 1;
-const ZEBRA_LENGTH = 3;
+/** The white stop line across the lanes where cars wait at a junction (m). */
+const STOP_LINE_WIDTH = 0.4;
 /** Bridge pillars every this many meters where the deck is high enough. */
 const PILLAR_SPACING = 22;
 
@@ -349,7 +353,7 @@ function liftOf(edge: City['graph']['edges'][number]): ((d: number) => number) |
  */
 function laneMarkings(city: City): THREE.Mesh {
   const mesh = new FlatMesh();
-  const { edges, nodes } = city.graph;
+  const { edges } = city.graph;
   for (const edge of edges) {
     const lift = liftOf(edge);
     if (edge.twin !== null && edge.id < edge.twin) {
@@ -359,26 +363,20 @@ function laneMarkings(city: City): THREE.Mesh {
       const between = ((edge.laneOffsets[i - 1] ?? 0) + (edge.laneOffsets[i] ?? 0)) / 2;
       dashes(mesh, edge.centerline, between, '#f2f2f2', lift);
     }
-    // Zebra crossing across this direction's half, just before an intersection.
-    if (edge.twin !== null && nodes[edge.to]?.kind === 'intersection') {
-      const L = polylineLength(edge.centerline);
-      const piece = slicePolyline(
-        edge.centerline,
-        L - ZEBRA_FROM_END - ZEBRA_LENGTH,
-        L - ZEBRA_FROM_END,
-      );
+    // At an intersection: a stop line at the end of the lanes, and just past it a zebra
+    // crossing the whole street (both directions are drawn from this edge).
+    if (hasCrosswalk(city.graph, edge)) {
+      const zebra = zebraStrip(edge);
       const hw = halfWidth(edge.type) - 0.4;
       for (let o = 0.3; o + ZEBRA_STRIPE <= hw; o += ZEBRA_STRIPE + ZEBRA_GAP) {
-        mesh.ribbon(piece, o, o + ZEBRA_STRIPE, Y.marking, '#eeeeea');
+        mesh.ribbon(zebra, o, o + ZEBRA_STRIPE, Y.marking, '#eeeeea');
+        mesh.ribbon(zebra, -o - ZEBRA_STRIPE, -o, Y.marking, '#eeeeea');
       }
-      // The twin's half is drawn from the twin's own start at the same intersection.
-      const twin = edges[edge.twin];
-      if (twin) {
-        const start = slicePolyline(twin.centerline, ZEBRA_FROM_END, ZEBRA_FROM_END + ZEBRA_LENGTH);
-        for (let o = 0.3; o + ZEBRA_STRIPE <= hw; o += ZEBRA_STRIPE + ZEBRA_GAP) {
-          mesh.ribbon(start, o, o + ZEBRA_STRIPE, Y.marking, '#eeeeea');
-        }
-      }
+      const L = polylineLength(edge.centerline);
+      const stop = slicePolyline(edge.centerline, L - STOP_LINE_WIDTH - 0.05, L - 0.05);
+      const inner = PROFILES[edge.type].medianHalf + 0.15;
+      const outer = (edge.laneOffsets[0] ?? 0) + LANE_WIDTH / 2;
+      mesh.ribbon(stop, inner, outer, Y.marking, '#eeeeea');
     }
   }
   bayLines(city, mesh);

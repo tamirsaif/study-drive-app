@@ -10,6 +10,15 @@ export const LANE_WIDTH = 3.2;
 /** Gap between the curb and the sidewalk-side building line. */
 export const SIDEWALK_WIDTH = 2.5;
 
+/** Height of the sidewalk (curb) above the road (m). */
+export const SIDEWALK_HEIGHT = 0.15;
+
+/** Car parks sit at road level (cars drive in), just above the road surface (m). */
+export const CAR_PARK_TOP = 0.03;
+
+/** The gap left in the sidewalk for a car park's driveway (m). */
+export const DRIVEWAY_WIDTH = 8;
+
 /** Width of the curbside parking strip on local streets. */
 export const PARKING_STRIP_WIDTH = 2.4;
 

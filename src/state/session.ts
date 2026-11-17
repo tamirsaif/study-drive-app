@@ -12,7 +12,9 @@ import {
   type KeyValueStorage,
   type SaveData,
   type Settings,
+  type TimeOfDay,
   type TripRecord,
+  type Weather,
 } from './persistence';
 
 /**
@@ -67,6 +69,20 @@ export interface SessionDeps {
 }
 
 export const BREAK_SECONDS = 5 * 60;
+
+/** How busy the sidewalks are at each time of day (1 = a normal afternoon). */
+const CROWD_BY_TIME: Record<TimeOfDay, number> = {
+  morning: 0.8,
+  afternoon: 1,
+  sunset: 0.95,
+  night: 0.7,
+};
+/** Fewer people stay out in the rain or fog. */
+const CROWD_BY_WEATHER: Record<Weather, number> = { clear: 1, rain: 0.6, fog: 0.85 };
+
+export function crowdFor(timeOfDay: TimeOfDay, weather: Weather): number {
+  return CROWD_BY_TIME[timeOfDay] * CROWD_BY_WEATHER[weather];
+}
 /** If the car somehow hasn't parked this long after the timer, finish anyway. */
 const OVERTIME_GRACE = 10;
 /** Spacing of the points kept for the summary map (m). */
@@ -165,13 +181,14 @@ export function createSession(deps: SessionDeps): Session {
     },
 
     startTrip() {
-      const { minutes, preference, traffic } = inEffect(save.settings);
+      const { minutes, preference, traffic, timeOfDay, weather } = inEffect(save.settings);
       tripStartedAt = deps.wallClock();
       trip = new Trip({
         city: deps.city,
         duration: minutes * 60,
         preference,
         traffic,
+        pedestrians: crowdFor(timeOfDay, weather),
         // Each trip gets a fresh route; the seed is still recorded for reproducing it.
         seed: tripStartedAt,
       });

@@ -80,6 +80,28 @@ export class Signal {
     return this.stage === 'green' ? 'green' : 'yellow';
   }
 
+  /**
+   * How much longer an incoming edge's light stays red on the fixed schedule (s), or
+   * 0 if it's green or yellow now. Pedestrians use it to cross only when there's time
+   * to reach the far side before cars on that street get green.
+   */
+  redTimeLeft(edge: number): number {
+    const g = this.groupOf(edge);
+    if (g === -1) return 0;
+    const other = g === 0 ? 1 : 0;
+    const { greens } = this.plan;
+    if (this.group === g) {
+      // Its own turn: only red during the all-red that follows its yellow.
+      if (this.stage !== 'allRed') return 0;
+      return ALL_RED_TIME - this.elapsed + greens[other] + YELLOW_TIME + ALL_RED_TIME;
+    }
+    if (this.stage === 'green') {
+      return Math.max(0, greens[other] - this.elapsed) + YELLOW_TIME + ALL_RED_TIME;
+    }
+    if (this.stage === 'yellow') return YELLOW_TIME - this.elapsed + ALL_RED_TIME;
+    return Math.max(0, ALL_RED_TIME - this.elapsed);
+  }
+
   /** Ask for `group` to be green as soon as safely possible. Lasts for one step. */
   request(group: 0 | 1): void {
     this.wanted = group;
