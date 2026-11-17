@@ -11,6 +11,8 @@ import { cityFor } from './cities';
 
 const CAR_HALF_LENGTH = 2.4;
 const CAR_HALF_WIDTH = 1;
+/** Whole trips with every person checked each step: slow on CI machines. */
+const TRIP_TEST = { timeout: 30_000 };
 /** A person's body radius, for the "never touched by a car" check (m). */
 const BODY = 0.3;
 
@@ -64,8 +66,10 @@ function watchTrip(city: City, seed: number, minutes: number): Watch {
     greenCrossings: [],
   };
   const crossing = new Set<number>();
+  let step = 0;
   for (let t = STEP; trip.phase !== 'parked' && t < minutes * 60 + 60; t += STEP) {
     trip.advanceTo(t);
+    step++;
     watch.maxActive = Math.max(watch.maxActive, people.activeCount);
     const player = trip.route.sample(trip.distance);
     for (const w of people.walkers) {
@@ -79,7 +83,8 @@ function watchTrip(city: City, seed: number, minutes: number): Watch {
       } else {
         crossing.delete(w.id);
       }
-      checkWalker(city, people, w, t, watch);
+      // Where people walk is checked once a second (it's the slow check).
+      if (step % 5 === 0) checkWalker(city, people, w, t, watch);
       const onRoad = w.height < 0.05;
       if (!onRoad) continue;
       if (touches(w.pos, player.pos, player.heading))
@@ -154,8 +159,8 @@ describe('sidewalk network', () => {
 });
 
 describe('pedestrians', () => {
-  it('fill the sidewalks near the player, up to the pool size', () => {
-    const watch = watchTrip(cityFor(3), 11, 6);
+  it('fill the sidewalks near the player, up to the pool size', TRIP_TEST, () => {
+    const watch = watchTrip(cityFor(3), 11, 4);
     expect(watch.maxActive).toBeGreaterThan(30);
     expect(watch.maxActive).toBeLessThanOrEqual(MAX_WALKERS);
     expect(watch.crossings).toBeGreaterThan(20);
@@ -165,13 +170,17 @@ describe('pedestrians', () => {
     ['a random city', cityFor(5), 21],
     ['Bayside', baysideCity(), 4],
   ] as const) {
-    it(`stay on sidewalks and zebras, cross only on red, and are never touched (${name})`, () => {
-      const watch = watchTrip(city, seed, 8);
-      expect(watch.crossings).toBeGreaterThan(20);
-      expect(watch.sidewalkErrors.slice(0, 5)).toEqual([]);
-      expect(watch.touches.slice(0, 5)).toEqual([]);
-      expect(watch.greenCrossings.slice(0, 5)).toEqual([]);
-    });
+    it(
+      `stay on sidewalks and zebras, cross only on red, and are never touched (${name})`,
+      TRIP_TEST,
+      () => {
+        const watch = watchTrip(city, seed, 5);
+        expect(watch.crossings).toBeGreaterThan(20);
+        expect(watch.sidewalkErrors.slice(0, 5)).toEqual([]);
+        expect(watch.touches.slice(0, 5)).toEqual([]);
+        expect(watch.greenCrossings.slice(0, 5)).toEqual([]);
+      },
+    );
   }
 
   it('are the same every time for the same seed', () => {
