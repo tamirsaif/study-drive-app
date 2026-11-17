@@ -42,6 +42,25 @@ describe('weather', () => {
     }
   });
 
+  it('a neon city has every time of day, with long views and shadows by day', () => {
+    for (const time of TIME_OF_DAY) {
+      const classic = environmentFor(time, 'clear', 'classic');
+      const neon = environmentFor(time, 'clear', 'neon');
+      // The skyline must show from far away at any time of day.
+      expect(neon.lighting.fogFar).toBeGreaterThanOrEqual(1400);
+      if (time === 'night') {
+        expect(neon.shadows).toBe(false);
+      } else {
+        // By day it's the same sun and sky as anywhere else.
+        expect(neon.shadows).toBe(true);
+        expect(neon.lighting.skyTop).toBe(classic.lighting.skyTop);
+        expect(neon.lighting.sunIntensity).toBe(classic.lighting.sunIntensity);
+        expect(neon.lighting.night).toBe(classic.lighting.night);
+      }
+    }
+    expect(environmentFor('night', 'clear', 'neon').lighting.night).toBe(1);
+  });
+
   it('greys a colour without brightening it', () => {
     const night = '#060b1a';
     expect(bright(overcastColor(night, 1, 1))).toBeCloseTo(bright(night), 3);

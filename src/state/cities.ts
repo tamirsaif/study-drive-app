@@ -2,12 +2,12 @@ import type { Settings } from './persistence';
 
 /**
  * How a city is shown, on top of its map. A random city or one from the map editor
- * uses the classic look at any time of day; a ready-made city can bring its own look
- * and fix some settings (Bayside is built for night).
+ * uses the classic look; a ready-made city can bring its own look (Bayside has long,
+ * clear views and neon after dark) and may fix some settings if it needs to.
  */
 
-/** 'classic': the stylized day-to-night looks. 'neonNight': hazy neon night, far views. */
-export type CityLook = 'classic' | 'neonNight';
+/** 'classic': the stylized looks. 'neon': far views by day, a hazy neon city by night. */
+export type CityLook = 'classic' | 'neon';
 
 export interface CityStyle {
   look: CityLook;
@@ -17,7 +17,5 @@ export interface CityStyle {
 
 export const CLASSIC_STYLE: CityStyle = { look: 'classic', fixedSettings: {} };
 
-export const BAYSIDE_STYLE: CityStyle = {
-  look: 'neonNight',
-  fixedSettings: { timeOfDay: 'night' },
-};
+/** Bayside works at every time of day, so it fixes nothing. */
+export const BAYSIDE_STYLE: CityStyle = { look: 'neon', fixedSettings: {} };

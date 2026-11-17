@@ -61,8 +61,8 @@ export interface AiCar {
   held: number;
   /** Preferred speed as a share of each road's normal cruise speed. */
   speedShare: number;
-  /** Index into the renderer's colour list. */
-  color: number;
+  /** A roll in [0, 1) that fixes the car type and paint (see vehicles/catalog.ts). */
+  style: number;
   /** Seconds spent standing still, for the stuck-car watchdog. */
   still: number;
   /** In the final minutes: this car drives ahead of the player on its route. */
@@ -894,7 +894,7 @@ export class TrafficWorld {
       car.still = 0;
       car.escort = false;
       car.speedShare = this.rng.range(this.config.speedShare[0], this.config.speedShare[1]);
-      car.color = this.rng.int(0, 6);
+      car.style = this.rng.float();
       car.exitLane = t.lane;
       this.chooseNext(car, false);
       car.v = this.cruise(track, car) * 0.8;
@@ -967,7 +967,7 @@ function newCar(id: number): AiCar {
     next: -1,
     held: -1,
     speedShare: 1,
-    color: 0,
+    style: 0,
     still: 0,
     escort: false,
     prevTrack: 0,

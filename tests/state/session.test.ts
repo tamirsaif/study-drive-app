@@ -122,18 +122,18 @@ describe('session', () => {
     });
     mine.updateSettings({ timeOfDay: 'morning' });
 
-    // Bayside is a night city: night is in effect, and the setup screen locks it.
+    // A city that fixes the time of day: night is in effect, and the setup screen locks it.
     const bayside = createSession({
       city: cityFor(1),
       storage,
       now: () => clock.ms,
       wallClock: () => 0,
-      look: 'neonNight',
+      look: 'neon',
       fixedSettings: { timeOfDay: 'night' },
     });
     expect(bayside.store.getState().settings.timeOfDay).toBe('night');
     expect(bayside.fixedSettings).toEqual(['timeOfDay']);
-    expect(bayside.look).toBe('neonNight');
+    expect(bayside.look).toBe('neon');
     bayside.updateSettings({ minutes: 50 });
     expect(bayside.store.getState().settings.timeOfDay).toBe('night');
 

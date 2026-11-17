@@ -129,8 +129,8 @@ export function SetupScreen({ session }: { session: Session }) {
             onChange={(weather: Weather) => session.updateSettings({ weather })}
           />
           {session.fixedSettings.includes('timeOfDay') ? (
-            // This city is built for one time of day (Bayside is a night city).
-            <LockedSelect label="Time of day" value={settings.timeOfDay} note="night city" />
+            // A city can be built for one time of day; then the choice is locked.
+            <LockedSelect label="Time of day" value={settings.timeOfDay} note="set by city" />
           ) : (
             <Select
               label="Time of day"
@@ -177,7 +177,7 @@ function CityChoice() {
         <button
           type="button"
           className={info.choice === 'bayside' ? 'choice selected' : 'choice'}
-          title="A ready-made night city: beach, river, the Skyline Bridge"
+          title="A ready-made city: beach, river, the Skyline Bridge"
           onClick={() => info.choice !== 'bayside' && chooseCity('bayside')}
         >
           Bayside

@@ -86,8 +86,7 @@ export function environmentFor(
   weather: Weather,
   look: CityLook = 'classic',
 ): Environment {
-  // A neon city is always night, with its own lighting; weather still applies on top.
-  const base = look === 'neonNight' ? NEON_NIGHT : LIGHTING[timeOfDay];
+  const base = look === 'neon' ? neonCityLighting(timeOfDay) : LIGHTING[timeOfDay];
   const w = WEATHER_PRESETS[weather];
   const fogColor = overcastColor(base.fogColor, w.overcast, w.skyDim);
   const fogFar = base.fogFar * w.fogFarScale;
@@ -106,13 +105,34 @@ export function environmentFor(
   };
   return {
     lighting,
-    // Moonlight is too faint for shadows to show among the lamps and neon, so the neon
-    // look skips the shadow pass and spends that time on the long view instead.
-    shadows: w.shadows && look !== 'neonNight',
+    // Moonlight is too faint for shadows to show among the lamps and neon, so a neon
+    // city's night skips the shadow pass and spends that time on the long view instead.
+    shadows: w.shadows && !(look === 'neon' && timeOfDay === 'night'),
     rain: w.rain,
     wet: w.wet,
     wipers: w.wipers,
     viewDistance: fogFar + VIEW_MARGIN,
+  };
+}
+
+/**
+ * How far a neon city's haze lets you see by day (m). A little less than at night
+ * (1700 m): by day the sun's shadows cost an extra pass over the scene, and the
+ * shorter view pays for it while still showing the skyline from the bridge.
+ */
+const NEON_DAY_VIEW = 1400;
+
+/**
+ * A neon city's lighting. Night has its own preset. By day it uses the usual
+ * time-of-day lighting with thinner haze, so the skyline still shows from far off.
+ */
+function neonCityLighting(timeOfDay: TimeOfDay): LightingPreset {
+  if (timeOfDay === 'night') return NEON_NIGHT;
+  const day = LIGHTING[timeOfDay];
+  return {
+    ...day,
+    fogNear: Math.max(day.fogNear, NEON_NIGHT.fogNear),
+    fogFar: Math.max(day.fogFar, NEON_DAY_VIEW),
   };
 }
 

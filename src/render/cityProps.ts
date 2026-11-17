@@ -1,26 +1,32 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { City } from '../sim/city/generateCity';
+import { carStyleFromRoll } from '../sim/vehicles/catalog';
+import { createCarMaterial } from './cars/carMaterial';
+import { createCarBatch, paintColor, wantsFarShape } from './cars/fleet';
 import { chunked } from './chunks';
 import { toWorld } from './coords';
 
 /**
  * Trees, streetlights (with soft light pools on the road at night) and parked cars.
  * Each kind of object is instanced per map chunk: thousands of them cost only a few
- * draw calls, and chunks out of view are skipped entirely.
+ * draw calls, and chunks out of view are skipped entirely. The parked cars are one
+ * batch for the whole city (see cars/fleet.ts): one draw call, with cars out of view
+ * skipped one by one.
  */
 
 const SIDEWALK_TOP = 0.15;
 const LIGHT_HEIGHT = 6.2;
 /** How far the lamp arm reaches out over the road (m). */
 const LIGHT_REACH = 1.8;
-const CAR_COLORS = ['#b8c4d3', '#2f3a4a', '#9c2f2f', '#e6e1d6', '#3e6d8e', '#58614a', '#c78b3c'];
 
 export interface CityProps {
   group: THREE.Group;
   setNight(night: number): void;
   /** 0 (dry) to 1 (soaked): wet ground mirrors the lamps, so their pools look brighter. */
   setWet(wet: number): void;
+  /** Once a frame: parked cars far from the camera switch to their simple shape. */
+  update(camera: THREE.Vector3): void;
   dispose(): void;
 }
 
@@ -64,15 +70,13 @@ export function buildCityProps(city: City): CityProps {
 
   // Shared geometries and materials; each chunk only adds its own instance list.
   // Parts that share a material are merged into one shape (trunk and crown, pole and
-  // arm, body and cabin), so each kind of object is one draw call per chunk, not two.
+  // arm), so each kind of object is one draw call per chunk, not two.
   const treeGeo = treeGeometry();
   const postGeo = lampPostGeometry();
   const lampGeo = new THREE.BoxGeometry(0.7, 0.18, 0.35);
   const poolGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-  const carGeo = parkedCarGeometry();
   const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const metalMat = new THREE.MeshLambertMaterial({ color: '#4a4f58' });
-  const carMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 
   // Trees: a trunk and a faceted crown, with slightly different greens.
   for (const chunk of chunked(trees, (t) => t.pos)) {
@@ -132,18 +136,22 @@ export function buildCityProps(city: City): CityProps {
     pools.push(chunkPools);
   }
 
-  // Parked cars: a body and a cabin, in a handful of everyday colours.
-  for (const chunk of chunked(parkedCars, (c) => c.pos)) {
-    const cars = instanced(carGeo, carMat, chunk.length);
-    chunk.forEach((c, i) => {
-      const [x, , z] = toWorld(c.pos);
-      // Car models face −z; heading 0 (east) needs a quarter turn, as in coords.ts.
-      const yaw = c.heading - Math.PI / 2;
-      cars.setMatrixAt(i, place(x, 0, z, yaw, 1, 1, 1));
-      cars.setColorAt(i, color.set(CAR_COLORS[Math.floor(c.color * CAR_COLORS.length)] ?? '#888'));
-    });
-    finish(group, [cars], true);
-  }
+  // Parked cars: the same types and paints as the traffic, each fixed by its own roll.
+  const carBatch = createCarBatch(parkedCars.length, createCarMaterial());
+  const carSpots = parkedCars.map((c) => {
+    const style = carStyleFromRoll(c.style);
+    const id = carBatch.mesh.addInstance(carBatch.nearIds[style.model] as number);
+    const [x, , z] = toWorld(c.pos);
+    // Car models face −z; heading 0 (east) needs a quarter turn, as in coords.ts.
+    carBatch.mesh.setMatrixAt(id, place(x, 0, z, c.heading - Math.PI / 2, 1, 1, 1));
+    carBatch.mesh.setColorAt(id, paintColor(style.paint));
+    return { id, x, z, model: style.model, far: false };
+  });
+  // The batch skips cars out of view itself, so the mesh as a whole is never skipped.
+  carBatch.mesh.frustumCulled = false;
+  carBatch.mesh.castShadow = true;
+  carBatch.mesh.receiveShadow = true;
+  if (parkedCars.length > 0) group.add(carBatch.mesh);
 
   const lightState = { night: 0, wet: 0 };
   const updateLights = (): void => {
@@ -162,6 +170,17 @@ export function buildCityProps(city: City): CityProps {
       lightState.wet = wet;
       updateLights();
     },
+    update(camera) {
+      for (const car of carSpots) {
+        const dx = car.x - camera.x;
+        const dz = car.z - camera.z;
+        const far = wantsFarShape(dx * dx + dz * dz + camera.y * camera.y, car.far);
+        if (far === car.far) continue;
+        car.far = far;
+        const ids = far ? carBatch.farIds : carBatch.nearIds;
+        carBatch.mesh.setGeometryIdAt(car.id, ids[car.model] as number);
+      }
+    },
     dispose() {
       // Geometries and materials are shared between chunks: dispose each once.
       const geometries = new Set<THREE.BufferGeometry>();
@@ -172,6 +191,8 @@ export function buildCityProps(city: City): CityProps {
           materials.add(obj.material as THREE.Material);
         }
       });
+      // The car batch also owns textures holding each car's position and colour.
+      carBatch.mesh.dispose();
       for (const g of geometries) g.dispose();
       for (const m of materials) {
         (m as THREE.MeshBasicMaterial).map?.dispose();
@@ -229,15 +250,6 @@ function lampPostGeometry(): THREE.BufferGeometry {
   pole.deleteAttribute('uv');
   arm.deleteAttribute('uv');
   return mergeGeometries([pole.toNonIndexed(), arm.toNonIndexed()]);
-}
-
-/** A parked car facing −z: the body takes each car's colour, the cabin stays dark glass. */
-function parkedCarGeometry(): THREE.BufferGeometry {
-  const body = new THREE.BoxGeometry(1.8, 0.75, 4.3).translate(0, 0.55, 0);
-  const cabin = new THREE.BoxGeometry(1.6, 0.55, 2.2).translate(0, 1.2, 0);
-  // Tinted by the body colour too, which reads as tinted glass.
-  const glass = new THREE.Color('#2b3440').multiplyScalar(1.6);
-  return mergeGeometries([painted(body, new THREE.Color(1, 1, 1)), painted(cabin, glass)]);
 }
 
 function instanced(

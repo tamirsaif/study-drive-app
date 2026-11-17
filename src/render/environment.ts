@@ -99,7 +99,7 @@ export const LIGHTING: Record<TimeOfDay, LightingPreset> = {
 };
 
 /**
- * Night in a ready-made neon city (the 'neonNight' look). The haze is thinner and the
+ * Night in a ready-made neon city (the 'neon' look). The haze is thinner and the
  * view much longer than the classic night, so the whole skyline shows from the bridge,
  * and the sky glows faintly purple near the horizon, as it does over a real city.
  */

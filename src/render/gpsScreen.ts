@@ -3,12 +3,13 @@ import { formatClock } from '../lib/format';
 import type { City } from '../sim/city/generateCity';
 import type { Polyline } from '../sim/geometry';
 import type { Route } from '../sim/routing/route';
+import { SCREEN_SIZE } from './carInterior';
 
 /**
  * The GPS on the dashboard: a heading-up map of the roads around the car, the route
  * ahead, the car arrow, and big text for the time left (the study timer).
  *
- * It's a 2D canvas used as a texture on a small screen in the dash. The city's roads
+ * It's a 2D canvas used as a texture on the car's big centre screen. The city's roads
  * are traced into one Path2D once; each redraw only moves and rotates the view. Redrawn
  * a few times a second, which is plenty for a map and costs almost nothing.
  */
@@ -52,8 +53,10 @@ export class GpsScreen {
 
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.colorSpace = THREE.SRGBColorSpace;
+    // Keeps the map sharp when the screen is seen at an angle from the driver's seat.
+    this.texture.anisotropy = 4;
     this.mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.24, 0.15),
+      new THREE.PlaneGeometry(SCREEN_SIZE.width, SCREEN_SIZE.height),
       new THREE.MeshBasicMaterial({ map: this.texture, toneMapped: false }),
     );
     this.mesh.name = 'gps';

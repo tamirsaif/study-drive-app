@@ -1,18 +1,23 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TrafficWorld } from '../sim/traffic/world';
+import { carStyleFromRoll } from '../sim/vehicles/catalog';
+import type { LampPair } from './cars/carBody';
+import { createCarMaterial } from './cars/carMaterial';
+import { createCarBatch, fleetModels, paintColor, wantsFarShape } from './cars/fleet';
 import { toWorld, yawFromHeading } from './coords';
 
 /**
- * Draws the AI cars. All of them share a few instanced meshes (body, cabin, tail
- * lights, headlights), so 120 cars cost four draw calls. Each frame only copies the
- * sim's poses into the instance matrices; nothing here decides how cars move.
+ * Draws the AI cars. Every car type shares one batch (see cars/fleet.ts), and the
+ * glowing lamps are two instanced meshes, so all the traffic costs three draw calls
+ * however many cars and types there are. Each frame only copies the sim's poses in;
+ * nothing here decides how cars move.
  */
 
-/** Same everyday colours as the parked cars, so traffic blends in. */
-const CAR_COLORS = ['#b8c4d3', '#2f3a4a', '#9c2f2f', '#e6e1d6', '#3e6d8e', '#58614a', '#c78b3c'];
 /** Braking harder than this (m/s²) lights the brake lights. */
 const BRAKE_LIGHT_DECEL = 0.4;
+/** The glowing lamps sit this far in front of the lamp shapes on the body (m). */
+const LAMP_PROUD = 0.025;
 
 const TAIL_DAY = new THREE.Color('#5a1414');
 const TAIL_NIGHT = new THREE.Color('#b01c1c');
@@ -23,16 +28,25 @@ const HEAD_NIGHT = new THREE.Color('#fff4d6');
 export class TrafficView {
   readonly group = new THREE.Group();
   private readonly world: TrafficWorld;
-  private readonly bodies: THREE.InstancedMesh;
-  private readonly cabins: THREE.InstancedMesh;
+  private readonly bodies: THREE.BatchedMesh;
+  private readonly nearIds: number[];
+  private readonly farIds: number[];
+  /** The batch's handle for each pooled car, and the look it was last given. */
+  private readonly instanceIds: number[] = [];
+  private readonly shownStyle: number[] = [];
+  private readonly shownActive: boolean[] = [];
+  private readonly shownFar: boolean[] = [];
+  private readonly modelOf: number[] = [];
   private readonly tails: THREE.InstancedMesh;
   private readonly heads: THREE.InstancedMesh;
+  private readonly material = createCarMaterial();
   private readonly matrix = new THREE.Matrix4();
+  private readonly lampMatrix = new THREE.Matrix4();
+  private readonly local = new THREE.Matrix4();
   private readonly position = new THREE.Vector3();
   private readonly rotation = new THREE.Quaternion();
   private readonly scale = new THREE.Vector3(1, 1, 1);
   private readonly up = new THREE.Vector3(0, 1, 0);
-  private readonly color = new THREE.Color();
   /** Lamp colours for the current time of day. */
   private readonly tailColor = TAIL_DAY.clone();
   private readonly headColor = HEAD_DAY.clone();
@@ -41,24 +55,35 @@ export class TrafficView {
     this.world = world;
     this.group.name = 'traffic';
     const n = Math.max(1, world.cars.length);
-    // Shapes match the parked cars (cityProps.ts); models face −z.
-    const body = new THREE.BoxGeometry(1.8, 0.75, 4.3).translate(0, 0.55, 0);
-    const cabin = new THREE.BoxGeometry(1.6, 0.55, 2.2).translate(0, 1.2, 0.2);
-    const tail = lampPair(2.16, 0.66);
-    const head = lampPair(-2.16, 0.62);
-    this.bodies = instanced(body, new THREE.MeshLambertMaterial({ flatShading: true }), n);
-    this.cabins = instanced(cabin, new THREE.MeshLambertMaterial({ color: '#2b3440' }), n);
-    // Unlit materials: the lamps' colour is their brightness, and bright ones bloom.
-    this.tails = instanced(tail, new THREE.MeshBasicMaterial(), n);
-    this.heads = instanced(head, new THREE.MeshBasicMaterial(), n);
+    const batch = createCarBatch(n, this.material);
+    this.bodies = batch.mesh;
+    this.nearIds = batch.nearIds;
+    this.farIds = batch.farIds;
     this.bodies.castShadow = true;
     this.bodies.receiveShadow = true;
-    for (const mesh of [this.bodies, this.cabins, this.tails, this.heads]) {
+    // The batch skips cars out of view one by one; the whole mesh is never skipped.
+    this.bodies.frustumCulled = false;
+    for (let i = 0; i < world.cars.length; i++) {
+      const id = this.bodies.addInstance(this.nearIds[0] as number);
+      this.bodies.setVisibleAt(id, false);
+      this.instanceIds.push(id);
+      this.shownStyle.push(-1);
+      this.shownActive.push(false);
+      this.shownFar.push(false);
+      this.modelOf.push(0);
+    }
+    this.group.add(this.bodies);
+
+    // Unlit materials: the lamps' colour is their brightness, and bright ones bloom.
+    this.tails = instanced(lampPair(), new THREE.MeshBasicMaterial(), n);
+    this.heads = instanced(lampPair(), new THREE.MeshBasicMaterial(), n);
+    const white = new THREE.Color('#ffffff');
+    for (const mesh of [this.tails, this.heads]) {
       // Instances move every frame, so a precomputed bounding sphere would be wrong.
       mesh.frustumCulled = false;
       mesh.count = 0;
       // Give every instance a colour slot up front.
-      for (let i = 0; i < n; i++) mesh.setColorAt(i, this.color.set('#ffffff'));
+      for (let i = 0; i < n; i++) mesh.setColorAt(i, white);
       this.group.add(mesh);
     }
   }
@@ -68,24 +93,49 @@ export class TrafficView {
     this.headColor.copy(HEAD_DAY).lerp(HEAD_NIGHT, night);
   }
 
-  /** Copies the sim's car poses in, `alpha` of the way from the last step to this one. */
-  update(alpha: number): void {
+  /**
+   * Copies the sim's car poses in, `alpha` of the way from the last step to this one.
+   * Cars far from `camera` switch to their simple shape.
+   */
+  update(alpha: number, camera: THREE.Vector3): void {
+    const models = fleetModels();
     let k = 0;
-    for (const car of this.world.cars) {
-      if (!car.active) continue;
+    this.world.cars.forEach((car, i) => {
+      const id = this.instanceIds[i] as number;
+      if (car.active !== this.shownActive[i]) {
+        this.shownActive[i] = car.active;
+        this.bodies.setVisibleAt(id, car.active);
+      }
+      if (!car.active) return;
       const pose = this.world.carPose(car, alpha);
       this.position.set(...toWorld(pose.pos, pose.height));
+      const far = wantsFarShape(this.position.distanceToSquared(camera), this.shownFar[i] === true);
+      // A pooled car comes back as a different car: give it its new type and paint.
+      const restyled = car.style !== this.shownStyle[i];
+      if (restyled) {
+        this.shownStyle[i] = car.style;
+        const style = carStyleFromRoll(car.style);
+        this.modelOf[i] = style.model;
+        this.bodies.setColorAt(id, paintColor(style.paint));
+      }
+      if (restyled || far !== this.shownFar[i]) {
+        this.shownFar[i] = far;
+        const ids = far ? this.farIds : this.nearIds;
+        this.bodies.setGeometryIdAt(id, ids[this.modelOf[i] as number] as number);
+      }
       this.rotation.setFromAxisAngle(this.up, yawFromHeading(pose.heading));
       this.matrix.compose(this.position, this.rotation, this.scale);
-      for (const mesh of [this.bodies, this.cabins, this.tails, this.heads]) {
-        mesh.setMatrixAt(k, this.matrix);
-      }
-      this.bodies.setColorAt(k, this.color.set(CAR_COLORS[car.color] ?? '#888888'));
+      this.bodies.setMatrixAt(id, this.matrix);
+
+      const model = models[this.modelOf[i] as number];
+      if (!model) return;
+      this.tails.setMatrixAt(k, this.lampAt(model.tail, LAMP_PROUD));
+      this.heads.setMatrixAt(k, this.lampAt(model.head, -LAMP_PROUD));
       this.tails.setColorAt(k, car.accel < -BRAKE_LIGHT_DECEL ? TAIL_BRAKE : this.tailColor);
       this.heads.setColorAt(k, this.headColor);
       k++;
-    }
-    for (const mesh of [this.bodies, this.cabins, this.tails, this.heads]) {
+    });
+    for (const mesh of [this.tails, this.heads]) {
       mesh.count = k;
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -93,18 +143,28 @@ export class TrafficView {
   }
 
   dispose(): void {
-    for (const mesh of [this.bodies, this.cabins, this.tails, this.heads]) {
+    this.bodies.dispose();
+    this.material.dispose();
+    for (const mesh of [this.tails, this.heads]) {
       mesh.geometry.dispose();
       (mesh.material as THREE.Material).dispose();
       mesh.dispose();
     }
   }
+
+  /** Stretches the unit lamp pair to this car type's lamps, on the current car. */
+  private lampAt(lamps: LampPair, proud: number): THREE.Matrix4 {
+    this.local.makeScale(lamps.x, lamps.height, 1);
+    this.local.setPosition(0, lamps.y, lamps.z + proud);
+    // Lamp width follows the spacing; every type's lamps are 0.58 of it wide.
+    return this.lampMatrix.multiplyMatrices(this.matrix, this.local);
+  }
 }
 
-/** Two small lamps across the car's front (z < 0) or back (z > 0). */
-function lampPair(z: number, y: number): THREE.BufferGeometry {
-  const lamp = (x: number) => new THREE.BoxGeometry(0.36, 0.16, 0.04).translate(x, y, z);
-  const pair = mergeGeometries([lamp(-0.62), lamp(0.62)]);
+/** Two flat lamps at x = ±1, each 0.58 wide and 1 tall, seen from front and back. */
+function lampPair(): THREE.BufferGeometry {
+  const lamp = (x: number) => new THREE.BoxGeometry(0.58, 1, 0.02).translate(x, 0, 0);
+  const pair = mergeGeometries([lamp(-1), lamp(1)]);
   if (!pair) throw new Error('Could not build car lamps');
   return pair;
 }

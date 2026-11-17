@@ -21,6 +21,8 @@ const LOOK_RETURN_TIME = 0.9;
 const MAX_GLANCE = 0.3;
 const MAX_LOOK_YAW = 1.2;
 const MAX_LOOK_PITCH = 0.4;
+/** The driver looks slightly down the road, which also brings the dashboard into view. */
+const SEAT_PITCH = -0.09;
 const CHASE_OFFSET = new THREE.Vector3(0, 3.2, 9);
 
 export type CameraMode = 'driver' | 'chase';
@@ -93,7 +95,12 @@ export class DriverCamera {
     const head = DRIVER_HEAD.clone().add(new THREE.Vector3(this.swayX, 0, this.swayZ));
     this.camera.position.copy(car.localToWorld(head));
     const local = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(this.pitch + this.lookPitch, this.glance + this.lookYaw, this.roll, 'YXZ'),
+      new THREE.Euler(
+        SEAT_PITCH + this.pitch + this.lookPitch,
+        this.glance + this.lookYaw,
+        this.roll,
+        'YXZ',
+      ),
     );
     this.camera.quaternion.copy(car.getWorldQuaternion(new THREE.Quaternion()).multiply(local));
   }

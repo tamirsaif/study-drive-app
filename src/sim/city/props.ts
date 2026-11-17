@@ -31,8 +31,8 @@ export interface ParkedCar {
   pos: Vec2;
   heading: number;
   spotId: number;
-  /** 0–1, picks a colour from the renderer's palette. */
-  color: number;
+  /** A roll in [0, 1) that fixes the car type and paint (see vehicles/catalog.ts). */
+  style: number;
 }
 
 export interface Props {
@@ -132,8 +132,8 @@ export function buildProps(
   const parkedCars: ParkedCar[] = [];
   for (const spot of parking) {
     const occupied = carRng.chance(spot.kind === 'curb' ? CURB_OCCUPANCY : LOT_OCCUPANCY);
-    const color = carRng.float();
-    if (occupied) parkedCars.push({ pos: spot.pos, heading: spot.heading, spotId: spot.id, color });
+    const style = carRng.float();
+    if (occupied) parkedCars.push({ pos: spot.pos, heading: spot.heading, spotId: spot.id, style });
   }
   return { trees, lights, parkedCars };
 }

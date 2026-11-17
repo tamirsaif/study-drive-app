@@ -332,9 +332,32 @@ A hand-designed night city you can pick on the setup screen ("Bayside"), next to
 - **The Skyline Bridge:** a tall bridge (14 m) from the highway straight up the main boulevard, with towers and cables framing the downtown skyline. Every trip of about 10 minutes or more drives in over it once (unless avoiding highways), so you always get that view.
 - **Highway:** nine interchanges (three each on the south, east and west sides), forest on its outer side, exit signs over the lanes and speed-limit signs.
 - **Details:** street-name signs at every crossing, blue signs to the landmarks, neon shop signs, shopfronts, benches and palms.
-- **Look:** always night (the time of day is locked); thinner haze so the whole skyline shows; no sun shadows (moonlight is too faint to show them).
+- **Look:** any time of day (morning, afternoon, sunset or night). Night is the neon look: thinner haze so the whole skyline shows, and no sun shadows (moonlight is too faint to show them). By day it uses the normal sun and sky with a 1400 m view.
 
 Scenery is placed by the simulation (`src/sim/city/scenery/`, tested in `tests/sim/bayside.test.ts`) and drawn by `src/render/scenery/`. Measured in dev at 1280×720 on an Apple M5: the bridge view is 129 draw calls and 450k triangles; driving through town with light traffic, 124–144 draw calls.
+
+### Cars and the driver's cabin (November 2026)
+
+**Car types.** `src/sim/vehicles/catalog.ts` lists nine types (sedan, hatchback, crossover, SUV, pickup, van, luxury sedan, coupe, taxi) with real sizes, how common each is, and which of 15 paints each comes in. One random roll per car (`carStyleFromRoll`) fixes its type and paint, for parked cars and traffic alike.
+
+**How they are drawn** (`src/render/cars/`):
+- **Shape:** each type is a short table of cross-sections from nose to tail (`shapes.ts`). `carBody.ts` stretches a smooth skin over them and adds wheels, arches, lamps, grille, mirrors, window pillars, door gaps and a dark patch on the road underneath. About 550–700 triangles per car.
+- **Far cars:** beyond about 130 m a car switches to a painted box with a glass box on top (under 40 triangles).
+- **One draw call:** all types share a `THREE.BatchedMesh` (`fleet.ts`), which draws different shapes in a single call. Traffic costs 3 draw calls (bodies, tail lamps, headlamps) and all the parked cars cost 1, whatever the mix.
+- **Paint and glass:** `carMaterial.ts` adds two things to the cheap matte material: only bodywork takes the car's paint colour, and shiny parts mirror the sky (a colour looked up from the direction a ray bounces, not a real reflection).
+
+**The car you ride in** (`src/render/carInterior.ts`): a sedan built the same way, with a cabin that fits inside it: dashboard, a digital instrument cluster behind the wheel, a large centre screen showing the GPS and the timer, console, doors, pillars, roof and soft accent lighting. The fixed parts are glued into one mesh, so the cabin is about 6 draw calls (it was over 20).
+
+**Measured** (dev build, 1280×720, Apple M5, light traffic, clear weather):
+
+| View | Draw calls | Triangles |
+| --- | --- | --- |
+| Random city, afternoon, in town | 57–100 | 345k–400k |
+| Bayside, night with rain, in town | 78 | 357k |
+| Bayside, afternoon, whole 25-minute trip | at most 107 | 390k on average, 485k at the worst spot |
+| Bayside, sunset, downtown | 124 | 446k |
+
+**Shadows that only draw what's nearby** (`src/render/shadowCasters.ts`). To make shadows, the scene is drawn a second time from the sun, but only the area within 90 m of the car is used. Buildings, trees and traffic-light poles are instanced meshes, which are all-or-nothing: one nearby building meant all 1,500 were drawn again. Now those meshes don't cast shadows themselves. Each has a stand-in that holds only the copies whose shadow can reach the car's area, refreshed every 20 m of driving, on a layer that only the sun sees. Before this, Bayside by day peaked at 560k triangles on the approach to the Skyline Bridge (466k on average); the table above is after.
 
 ## Build phases
 

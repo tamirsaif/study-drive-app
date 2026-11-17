@@ -13,8 +13,8 @@ import { BLADE_LENGTH, WIPER_PIVOTS } from '../sim/weather/wipers';
  */
 
 /** Bottom-centre and top-centre of the glass, in car coordinates. */
-const GLASS_BOTTOM = new THREE.Vector3(0, 0.93, -1.12);
-const GLASS_TOP = new THREE.Vector3(0, 1.7, -0.63);
+const GLASS_BOTTOM = new THREE.Vector3(0, 0.91, -1.24);
+const GLASS_TOP = new THREE.Vector3(0, 1.43, -0.56);
 /** Drops sit just outside the glass, blades a little further out. */
 const DROP_OFFSET = -0.004;
 const BLADE_OFFSET = -0.012;

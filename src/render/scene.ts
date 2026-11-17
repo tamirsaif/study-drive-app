@@ -15,12 +15,14 @@ import type { Settings } from '../state/persistence';
 import type { Session } from '../state/session';
 import { driveStore } from '../state/store';
 import { DriverCamera } from './camera';
+import { setCarSky } from './cars/carMaterial';
 import { buildCar, type Car } from './carInterior';
 import { buildCityMesh, type CityMesh } from './cityMesh';
 import { toWorld, yawFromHeading } from './coords';
 import { SKY_RADIUS, SkyDome, sunDirection, type LightingPreset } from './environment';
 import { GpsScreen } from './gpsScreen';
 import { Rain } from './rain';
+import { SHADOW_ONLY_LAYER, ShadowCasters } from './shadowCasters';
 import { TrafficView } from './traffic';
 import { TrafficLightsView } from './trafficLights';
 import { environmentFor, type Environment } from './weather';
@@ -68,6 +70,8 @@ export class SceneRenderer {
   /** AI cars (drives with traffic only) and the traffic lights (always). */
   private readonly trafficView: TrafficView | null;
   private readonly lightsView: TrafficLightsView;
+  /** Draws only nearby buildings, trees and poles into the sun's shadows. */
+  private readonly shadowCasters: ShadowCasters;
   /** The setup screen has no trip, so its lights just follow their fixed schedule. */
   private readonly previewSignals: Signal[] | null;
   private readonly session: Session;
@@ -120,6 +124,8 @@ export class SceneRenderer {
     shadowCam.near = 10;
     shadowCam.far = 900;
     this.sun.shadow.bias = -0.0005;
+    // The sun also sees the shadow-only stand-ins (see shadowCasters.ts).
+    shadowCam.layers.enable(SHADOW_ONLY_LAYER);
     this.scene.add(this.sun, this.sun.target, this.hemi, this.sky.mesh);
     // Fog hides the far edge of the city and lets the GPU skip distant detail.
     this.scene.fog = new THREE.Fog('#ffffff', 150, 900);
@@ -139,10 +145,9 @@ export class SceneRenderer {
     this.lightsView = new TrafficLightsView(city, world?.signals ?? this.previewSignals ?? []);
     this.car = buildCar();
     this.gps = new GpsScreen(city);
-    // The GPS sits on top of the dash, in the middle, turned slightly toward the driver.
-    this.gps.mesh.position.set(0.05, 0.985, -0.62);
-    this.gps.mesh.rotation.set(-0.3, -0.25, 0, 'YXZ');
-    this.car.cabin.add(this.gps.mesh, this.windshield.group);
+    // The GPS is the car's big centre screen.
+    this.car.gpsMount.add(this.gps.mesh);
+    this.car.cabin.add(this.windshield.group);
     // Headlights: a single spotlight, switched on by the night setting.
     this.headlights.position.set(0, 0.8, -2.4);
     this.headlights.target.position.set(0, 0, -30);
@@ -150,8 +155,10 @@ export class SceneRenderer {
     this.car.group.rotation.order = 'YXZ';
     this.scene.add(this.city.group, this.car.group, this.rain.mesh, this.lightsView.group);
     if (this.trafficView) this.scene.add(this.trafficView.group);
+    this.shadowCasters = new ShadowCasters([this.city.group, this.lightsView.group], SHADOW_RANGE);
+    this.scene.add(this.shadowCasters.group);
     this.view = new DriverCamera(canvas);
-    if (mode === 'preview') this.showOutside(true);
+    this.showOutside(mode === 'preview');
 
     // Bloom: a soft glow around bright things (lit windows, lamps) at sunset and night.
     this.composer = new EffectComposer(this.renderer);
@@ -181,6 +188,7 @@ export class SceneRenderer {
     if (import.meta.env.DEV) {
       void this.attachStats();
       (window as unknown as { sceneCity?: unknown }).sceneCity = city;
+      (window as unknown as { sceneCar?: unknown }).sceneCar = this.car;
       // Draws one frame now, even while the tab is hidden (for measuring).
       (window as unknown as { sceneFrame?: unknown }).sceneFrame = (): void => this.frame();
       // sceneLook(x, y, height, toX, toY, toHeight) in map meters; sceneLook() resets.
@@ -216,6 +224,7 @@ export class SceneRenderer {
     this.stats?.dom.remove();
     this.city.dispose();
     this.trafficView?.dispose();
+    this.shadowCasters.dispose();
     this.lightsView.dispose();
     this.car.dispose();
     this.gps.dispose();
@@ -261,6 +270,7 @@ export class SceneRenderer {
     this.env = env;
     this.preset = p;
     this.sky.apply(p);
+    setCarSky(p);
     this.sun.color.set(p.sunColor);
     this.sun.intensity = p.sunIntensity;
     this.hemi.color.set(p.hemiSky);
@@ -272,6 +282,7 @@ export class SceneRenderer {
     fog.far = p.fogFar;
     this.city.setNight(p.night);
     this.trafficView?.setNight(p.night);
+    this.car.setNight(p.night);
     this.headlights.intensity = p.night * 30;
     this.bloom.strength = p.bloomStrength;
     this.bloom.threshold = p.bloomThreshold;
@@ -298,6 +309,7 @@ export class SceneRenderer {
     const dir = sunDirection(this.preset);
     this.sun.target.position.copy(target);
     this.sun.position.copy(target).addScaledVector(dir, 400);
+    if (this.env.shadows) this.shadowCasters.update(target, dir);
   }
 
   private drawDrive(now: number, dt: number, trip: Trip): void {
@@ -314,7 +326,10 @@ export class SceneRenderer {
     const s = trip.displayDistance(t);
     const pose = poseAt(trip.route, s, trip.speed);
     // Other cars are drawn the same fraction of a step behind as the player's car.
-    this.trafficView?.update(Math.min(1, Math.max(0, (t - trip.time) / STEP)));
+    this.trafficView?.update(
+      Math.min(1, Math.max(0, (t - trip.time) / STEP)),
+      this.view.camera.position,
+    );
     if (trip.traffic) this.lightsView.update(trip.traffic.signals);
     const signal = trip.phase === 'parked' ? null : turnSignalAt(trip.route, s);
     this.car.group.position.set(...toWorld(pose.pos, pose.height));
@@ -367,10 +382,9 @@ export class SceneRenderer {
     this.view.camera.lookAt(...toWorld(spot.pos, 1));
   }
 
-  /** Outside views show the car body; the driver's view shows the cabin. */
+  /** Outside views hide the cabin; the driver's view shows it. */
   private showOutside(outside: boolean): void {
-    this.car.exterior.visible = outside;
-    this.car.cabin.visible = !outside;
+    this.car.showOutside(outside);
   }
 
   private readonly onKey = (e: KeyboardEvent): void => {

@@ -137,6 +137,7 @@ export function buildCityMesh(city: City): CityMesh {
     update(time, camera) {
       landmarks.update(time);
       buildings.update(time);
+      props.update(camera);
       scenery?.update(time, camera);
     },
     setWet(wet) {
