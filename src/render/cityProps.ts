@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { City } from '../sim/city/generateCity';
 import { chunked } from './chunks';
 import { toWorld } from './coords';
@@ -26,7 +27,10 @@ export interface CityProps {
 export function buildCityProps(city: City): CityProps {
   const group = new THREE.Group();
   group.name = 'props';
-  const { trees, lights, parkedCars } = city.props;
+  const { parkedCars } = city.props;
+  // A waterfront city adds its own leafy trees and lamps (riverside, bridges, highway).
+  const trees = [...city.props.trees, ...(city.scenery?.parkTrees ?? [])];
+  const lights = [...city.props.lights, ...(city.scenery?.lamps ?? [])];
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
@@ -59,44 +63,34 @@ export function buildCityProps(city: City): CityProps {
   const pools: THREE.InstancedMesh[] = [];
 
   // Shared geometries and materials; each chunk only adds its own instance list.
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.26, 1, 5, 1, true);
-  const crownGeo = new THREE.IcosahedronGeometry(1, 0);
-  const poleGeo = new THREE.CylinderGeometry(0.07, 0.1, 1, 5, 1, true);
-  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  // Parts that share a material are merged into one shape (trunk and crown, pole and
+  // arm, body and cabin), so each kind of object is one draw call per chunk, not two.
+  const treeGeo = treeGeometry();
+  const postGeo = lampPostGeometry();
   const lampGeo = new THREE.BoxGeometry(0.7, 0.18, 0.35);
   const poolGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-  const bodyGeo = new THREE.BoxGeometry(1.8, 0.75, 4.3);
-  const cabinGeo = new THREE.BoxGeometry(1.6, 0.55, 2.2);
-  const trunkMat = new THREE.MeshLambertMaterial({ color: '#6b5038' });
-  const crownMat = new THREE.MeshLambertMaterial({ flatShading: true });
+  const carGeo = parkedCarGeometry();
+  const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const metalMat = new THREE.MeshLambertMaterial({ color: '#4a4f58' });
-  const bodyMat = new THREE.MeshLambertMaterial({ flatShading: true });
-  const cabinMat = new THREE.MeshLambertMaterial({ color: '#2b3440' });
+  const carMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 
   // Trees: a trunk and a faceted crown, with slightly different greens.
   for (const chunk of chunked(trees, (t) => t.pos)) {
-    const trunks = instanced(trunkGeo, trunkMat, chunk.length);
-    const crowns = instanced(crownGeo, crownMat, chunk.length);
+    const mesh = instanced(treeGeo, treeMat, chunk.length);
     chunk.forEach((t, i) => {
       const [x, , z] = toWorld(t.pos);
-      const trunk = t.height * 0.4;
-      trunks.setMatrixAt(i, place(x, SIDEWALK_TOP + trunk / 2, z, 0, 1, trunk, 1));
-      crowns.setMatrixAt(
-        i,
-        place(x, SIDEWALK_TOP + trunk + t.radius * 0.8, z, i, t.radius, t.height * 0.38, t.radius),
-      );
+      mesh.setMatrixAt(i, place(x, SIDEWALK_TOP, z, i, t.radius, t.height, t.radius));
       const n = Math.round(t.pos.x * 7 + t.pos.y * 13);
       color.setHSL(0.27 + (Math.abs(n) % 10) * 0.006, 0.42, 0.33 + (Math.abs(n * 3) % 10) * 0.012);
-      crowns.setColorAt(i, color);
+      mesh.setColorAt(i, color);
     });
-    finish(group, [trunks, crowns], true);
+    finish(group, [mesh], true);
   }
 
-  // Streetlights: a pole, an arm over the road, and a lamp that glows at night.
+  // Streetlights: a pole with an arm over the road, and a lamp that glows at night.
   // Thin poles cast almost no visible shadow, so they skip the shadow pass.
   for (const chunk of chunked(lights, (l) => l.pos)) {
-    const poles = instanced(poleGeo, metalMat, chunk.length);
-    const arms = instanced(boxGeo, metalMat, chunk.length);
+    const posts = instanced(postGeo, metalMat, chunk.length);
     const lamps = instanced(lampGeo, lampMaterial, chunk.length);
     const chunkPools = instanced(poolGeo, poolMaterial, chunk.length);
     chunkPools.renderOrder = 1;
@@ -105,24 +99,14 @@ export function buildCityProps(city: City): CityProps {
       const [dx, , dz] = toWorld({ x: Math.cos(l.heading), y: Math.sin(l.heading) });
       // The arm points along the heading; in world terms the yaw from +x is atan2(-dz, dx).
       const yaw = Math.atan2(-dz, dx);
-      poles.setMatrixAt(i, place(x, SIDEWALK_TOP + LIGHT_HEIGHT / 2, z, 0, 1, LIGHT_HEIGHT, 1));
-      arms.setMatrixAt(
-        i,
-        place(
-          x + (dx * LIGHT_REACH) / 2,
-          SIDEWALK_TOP + LIGHT_HEIGHT,
-          z + (dz * LIGHT_REACH) / 2,
-          yaw,
-          LIGHT_REACH,
-          0.08,
-          0.08,
-        ),
-      );
+      // Lamps on a bridge stand on its deck, not on the ground.
+      const ground = (l.base ?? 0) + SIDEWALK_TOP;
+      posts.setMatrixAt(i, place(x, ground, z, yaw, 1, 1, 1));
       lamps.setMatrixAt(
         i,
         place(
           x + dx * LIGHT_REACH,
-          SIDEWALK_TOP + LIGHT_HEIGHT - 0.12,
+          ground + LIGHT_HEIGHT - 0.12,
           z + dz * LIGHT_REACH,
           yaw,
           1,
@@ -132,30 +116,33 @@ export function buildCityProps(city: City): CityProps {
       );
       chunkPools.setMatrixAt(
         i,
-        place(x + dx * (LIGHT_REACH + 1), 0.06, z + dz * (LIGHT_REACH + 1), 0, 16, 1, 16),
+        place(
+          x + dx * (LIGHT_REACH + 1),
+          (l.base ?? 0) + 0.06,
+          z + dz * (LIGHT_REACH + 1),
+          0,
+          16,
+          1,
+          16,
+        ),
       );
     });
-    finish(group, [poles, arms, lamps], false);
+    finish(group, [posts, lamps], false);
     finish(group, [chunkPools], false);
     pools.push(chunkPools);
   }
 
   // Parked cars: a body and a cabin, in a handful of everyday colours.
   for (const chunk of chunked(parkedCars, (c) => c.pos)) {
-    const bodies = instanced(bodyGeo, bodyMat, chunk.length);
-    const cabins = instanced(cabinGeo, cabinMat, chunk.length);
+    const cars = instanced(carGeo, carMat, chunk.length);
     chunk.forEach((c, i) => {
       const [x, , z] = toWorld(c.pos);
       // Car models face −z; heading 0 (east) needs a quarter turn, as in coords.ts.
       const yaw = c.heading - Math.PI / 2;
-      bodies.setMatrixAt(i, place(x, 0.55, z, yaw, 1, 1, 1));
-      cabins.setMatrixAt(i, place(x, 1.2, z, yaw, 1, 1, 1));
-      bodies.setColorAt(
-        i,
-        color.set(CAR_COLORS[Math.floor(c.color * CAR_COLORS.length)] ?? '#888'),
-      );
+      cars.setMatrixAt(i, place(x, 0, z, yaw, 1, 1, 1));
+      cars.setColorAt(i, color.set(CAR_COLORS[Math.floor(c.color * CAR_COLORS.length)] ?? '#888'));
     });
-    finish(group, [bodies, cabins], true);
+    finish(group, [cars], true);
   }
 
   const lightState = { night: 0, wet: 0 };
@@ -192,6 +179,65 @@ export function buildCityProps(city: City): CityProps {
       }
     },
   };
+}
+
+/**
+ * Gives every corner of a shape one colour, so differently coloured parts can be
+ * merged. Each copy's own colour (setColorAt) is then multiplied on top.
+ */
+function painted(geometry: THREE.BufferGeometry, color: THREE.Color): THREE.BufferGeometry {
+  const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+  flat.deleteAttribute('uv');
+  const count = flat.getAttribute('position').count;
+  const colors = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) colors.set([color.r, color.g, color.b], i * 3);
+  flat.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return flat;
+}
+
+/**
+ * A tree 1 m tall with a crown 1 m in radius, scaled per tree by (radius, height,
+ * radius). The crown's green comes from each tree's own colour; the trunk's paint is
+ * chosen so that, multiplied by a typical crown green, it comes out bark brown.
+ */
+function treeGeometry(): THREE.BufferGeometry {
+  const typicalCrown = new THREE.Color().setHSL(0.3, 0.42, 0.38);
+  const bark = new THREE.Color('#6b5038');
+  const trunkPaint = new THREE.Color(
+    bark.r / typicalCrown.r,
+    bark.g / typicalCrown.g,
+    bark.b / typicalCrown.b,
+  );
+  // Trunk: 40% of the height; crown: 38% tall, its middle a little above the trunk.
+  const trunk = new THREE.CylinderGeometry(0.075, 0.11, 0.4, 5, 1, true).translate(0, 0.2, 0);
+  const crown = new THREE.IcosahedronGeometry(1, 0).scale(1, 0.38, 1).translate(0, 0.645, 0);
+  return mergeGeometries([painted(trunk, trunkPaint), painted(crown, new THREE.Color(1, 1, 1))]);
+}
+
+/** A lamp post: a pole and an arm reaching out along +x to where the lamp hangs. */
+function lampPostGeometry(): THREE.BufferGeometry {
+  const pole = new THREE.CylinderGeometry(0.07, 0.1, LIGHT_HEIGHT, 5, 1, true).translate(
+    0,
+    LIGHT_HEIGHT / 2,
+    0,
+  );
+  const arm = new THREE.BoxGeometry(LIGHT_REACH, 0.08, 0.08).translate(
+    LIGHT_REACH / 2,
+    LIGHT_HEIGHT,
+    0,
+  );
+  pole.deleteAttribute('uv');
+  arm.deleteAttribute('uv');
+  return mergeGeometries([pole.toNonIndexed(), arm.toNonIndexed()]);
+}
+
+/** A parked car facing −z: the body takes each car's colour, the cabin stays dark glass. */
+function parkedCarGeometry(): THREE.BufferGeometry {
+  const body = new THREE.BoxGeometry(1.8, 0.75, 4.3).translate(0, 0.55, 0);
+  const cabin = new THREE.BoxGeometry(1.6, 0.55, 2.2).translate(0, 1.2, 0);
+  // Tinted by the body colour too, which reads as tinted glass.
+  const glass = new THREE.Color('#2b3440').multiplyScalar(1.6);
+  return mergeGeometries([painted(body, new THREE.Color(1, 1, 1)), painted(cabin, glass)]);
 }
 
 function instanced(

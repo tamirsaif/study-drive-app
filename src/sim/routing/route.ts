@@ -48,6 +48,8 @@ export interface RouteSegment {
   turn: TurnKind | null;
   /** A bridge: the road rises and falls along it (see bridgeHeight). */
   elevated: boolean;
+  /** Height of that bridge in the middle (m); 0 when not elevated. */
+  peak: number;
 }
 
 /** Length of the curve from a parking spot to the road and back. */
@@ -133,7 +135,7 @@ export class Route {
     const seg = at(this.segments, i);
     if (!seg.elevated) return 0;
     // Bridges are always driven end to end, so `from`/`to` span the whole edge.
-    return bridgeHeight(seg.from + (s - at(this.starts, i)), seg.to);
+    return bridgeHeight(seg.from + (s - at(this.starts, i)), seg.to, seg.peak);
   }
 
   /** Normal-pace time from the start of the route to distance s. */
@@ -193,6 +195,7 @@ export function edgeSegment(
     exitLane,
     turn: null,
     elevated: edge.elevated,
+    peak: edge.peak,
   };
 }
 
@@ -212,6 +215,7 @@ export function movementSegment(city: City, speeds: SpeedTable, movementId: numb
     exitLane: m.toLane,
     turn: m.turn,
     elevated: false,
+    peak: 0,
   };
 }
 
@@ -259,5 +263,6 @@ function pullSegment(
     // Pulling out from the right-hand curb means steering left into traffic, and back.
     turn: kind === 'pullOut' ? 'left' : 'right',
     elevated: false,
+    peak: 0,
   };
 }

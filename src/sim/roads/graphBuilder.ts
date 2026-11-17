@@ -5,6 +5,7 @@ import {
   type Polyline,
   type Vec2,
 } from '../geometry';
+import { BRIDGE_HEIGHT } from './bridges';
 import { CORNER_MARGIN, halfWidth, laneOffsets, PROFILES } from './profiles';
 import type { NodeKind, RoadEdge, RoadGraph, RoadNode, RoadType } from './types';
 
@@ -32,10 +33,17 @@ export class GraphBuilder {
    * Adds a road from node a to node b along `line`. Two-way types get a twin edge
    * running the reverse way; ramps are one-way.
    */
-  addRoad(a: number, b: number, line: Polyline, type: RoadType, elevated = false): number {
-    const forward = this.addEdge(a, b, line, type, elevated);
+  addRoad(
+    a: number,
+    b: number,
+    line: Polyline,
+    type: RoadType,
+    elevated = false,
+    peak = BRIDGE_HEIGHT,
+  ): number {
+    const forward = this.addEdge(a, b, line, type, elevated, peak);
     if (!PROFILES[type].oneWay && type !== 'highway') {
-      const backward = this.addEdge(b, a, line.slice().reverse(), type, elevated);
+      const backward = this.addEdge(b, a, line.slice().reverse(), type, elevated, peak);
       this.edge(forward).twin = backward;
       this.edge(backward).twin = forward;
     }
@@ -43,7 +51,14 @@ export class GraphBuilder {
   }
 
   /** A single one-way edge (used for each side of the highway). */
-  addEdge(a: number, b: number, line: Polyline, type: RoadType, elevated = false): number {
+  addEdge(
+    a: number,
+    b: number,
+    line: Polyline,
+    type: RoadType,
+    elevated = false,
+    peak = BRIDGE_HEIGHT,
+  ): number {
     const id = this.edges.length;
     const profile = PROFILES[type];
     this.edges.push({
@@ -59,6 +74,7 @@ export class GraphBuilder {
       laneCenterlines: [],
       length: 0,
       elevated,
+      peak: elevated ? peak : 0,
       movements: [],
     });
     this.rawLines.push(line);

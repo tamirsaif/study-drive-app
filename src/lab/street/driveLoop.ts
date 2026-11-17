@@ -63,6 +63,7 @@ export class DriveLoop {
       exitLane: 0,
       turn: null,
       elevated: false,
+      peak: 0,
     });
 
     const n = Math.ceil(this.length / STEP);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Landmark } from '../sim/city/landmarks';
-import { createBuildingMaterial } from './buildingMaterial';
+import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
 import { toWorld } from './coords';
 
 /**
@@ -35,7 +35,7 @@ export function buildLandmarks(
 ): LandmarksView {
   const group = new THREE.Group();
   group.name = 'landmarks';
-  const tower = createBuildingMaterial(groundHeight);
+  const tower = createBuildingMaterial(groundHeight, BUILDING_STYLE.downtown);
   tower.material.color.set('#8a97b0');
   const neon = (color: string) =>
     new THREE.MeshLambertMaterial({ color: '#202028', emissive: color, emissiveIntensity: 0 });

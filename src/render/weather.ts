@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import type { CityLook } from '../state/cities';
 import type { TimeOfDay, Weather } from '../state/persistence';
-import { LIGHTING, type LightingPreset } from './environment';
+import { LIGHTING, NEON_NIGHT, type LightingPreset } from './environment';
 
 /**
  * Weather on top of the time of day. Rather than a preset for every combination
@@ -80,8 +81,13 @@ export interface Environment {
 /** How far past full fog the camera still draws (m), so nothing pops at the fog edge. */
 const VIEW_MARGIN = 60;
 
-export function environmentFor(timeOfDay: TimeOfDay, weather: Weather): Environment {
-  const base = LIGHTING[timeOfDay];
+export function environmentFor(
+  timeOfDay: TimeOfDay,
+  weather: Weather,
+  look: CityLook = 'classic',
+): Environment {
+  // A neon city is always night, with its own lighting; weather still applies on top.
+  const base = look === 'neonNight' ? NEON_NIGHT : LIGHTING[timeOfDay];
   const w = WEATHER_PRESETS[weather];
   const fogColor = overcastColor(base.fogColor, w.overcast, w.skyDim);
   const fogFar = base.fogFar * w.fogFarScale;
@@ -100,7 +106,9 @@ export function environmentFor(timeOfDay: TimeOfDay, weather: Weather): Environm
   };
   return {
     lighting,
-    shadows: w.shadows,
+    // Moonlight is too faint for shadows to show among the lamps and neon, so the neon
+    // look skips the shadow pass and spends that time on the long view instead.
+    shadows: w.shadows && look !== 'neonNight',
     rain: w.rain,
     wet: w.wet,
     wipers: w.wipers,

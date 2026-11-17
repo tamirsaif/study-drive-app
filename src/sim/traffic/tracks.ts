@@ -142,7 +142,7 @@ export class TrackTable {
       return { pos, heading: headingOf(dir), height: 0 };
     }
     const edge = at(this.city.graph.edges, t.edge);
-    const height = edge.elevated ? bridgeHeight(u, edge.length) : 0;
+    const height = edge.elevated ? bridgeHeight(u, edge.length, edge.peak) : 0;
     const a = laneAt(edge.laneCenterlines, t.lane, u, edge.length);
     if (exitLane === t.lane) return { pos: a.pos, heading: headingOf(a.dir), height };
     const b = laneAt(edge.laneCenterlines, exitLane, u, edge.length);

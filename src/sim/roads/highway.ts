@@ -1,4 +1,4 @@
-import type { CityConfig } from '../city/config';
+import type { CityConfig, Side } from '../city/config';
 import { nodeKey, type StreetLayout } from '../city/layout';
 import {
   add,
@@ -23,8 +23,8 @@ import type { GraphBuilder } from './graphBuilder';
 import { laneOffsets, PROFILES } from './profiles';
 import type { TurnKind } from './types';
 
-/** How far past the outer city street the ramp junction sits. */
-const RAMP_JUNCTION_DISTANCE = 50;
+/** The ramp junction sits this far inside the highway's centerline. */
+const RAMP_JUNCTION_TO_HIGHWAY = 70;
 /** Along-highway distance from the interchange to where its ramps leave or join. */
 const NEAR_SIDE_RAMP_SPREAD = 70;
 const FAR_SIDE_RAMP_SPREAD = 110;
@@ -35,7 +35,7 @@ const RAMP_SEGMENTS = 16;
 /** Arc corners are sampled every 7.5 degrees. */
 const CORNER_SEGMENTS = 12;
 
-export type Side = 'north' | 'south' | 'east' | 'west';
+export type { Side };
 
 export interface Interchange {
   id: number;
@@ -97,13 +97,13 @@ export function addHighway(
     minY: at(layout.ys, 0),
     maxY: at(layout.ys, layout.rows),
   };
-  const gap = config.highwayGap;
+  const gapOf = (side: Side): number => config.highwayGaps?.[side] ?? config.highwayGap;
   const ring = roundedRectLoop(
     {
-      minX: cityRect.minX - gap,
-      maxX: cityRect.maxX + gap,
-      minY: cityRect.minY - gap,
-      maxY: cityRect.maxY + gap,
+      minX: cityRect.minX - gapOf('west'),
+      maxX: cityRect.maxX + gapOf('east'),
+      minY: cityRect.minY - gapOf('south'),
+      maxY: cityRect.maxY + gapOf('north'),
     },
     config.highwayCornerRadius,
   );
@@ -118,9 +118,22 @@ export function addHighway(
     const cityNode = latticeNodes.get(nodeKey(end.i, end.j));
     if (cityNode === undefined) throw new Error('Interchange street end is missing');
     const cityPos = builder.node(cityNode).pos;
-    const junctionPos = add(cityPos, scale(end.outward, RAMP_JUNCTION_DISTANCE));
+    const junctionPos = add(
+      cityPos,
+      scale(end.outward, gapOf(end.side) - RAMP_JUNCTION_TO_HIGHWAY),
+    );
     const rampJunction = builder.addNode(junctionPos, 'rampJunction');
-    builder.addRoad(cityNode, rampJunction, [cityPos, junctionPos], 'arterial');
+    // One of these roads can be a tall bridge (a ready-made city's skyline bridge).
+    const bridge = config.bridge;
+    const isBridge = bridge?.side === end.side && bridge.line === lineOf(end);
+    builder.addRoad(
+      cityNode,
+      rampJunction,
+      [cityPos, junctionPos],
+      'arterial',
+      isBridge,
+      bridge?.peak,
+    );
     const id = interchanges.length;
     interchanges.push({ id, side: end.side, cityNode, rampJunction });
 
@@ -277,6 +290,14 @@ function chooseInterchangeEnds(layout: StreetLayout, config: CityConfig, rng: Rn
     bySide.east.push({ i: layout.cols, j, side: 'east', outward: vec(1, 0) });
   });
 
+  // A ready-made city names its interchanges; nothing is left to chance.
+  if (config.interchangeLines) {
+    const wanted = config.interchangeLines;
+    return (['south', 'east', 'north', 'west'] as const).flatMap((side) =>
+      bySide[side].filter((end) => wanted[side]?.includes(lineOf(end))),
+    );
+  }
+
   const chosen: StreetEnd[] = [];
   const spare: StreetEnd[] = [];
   for (const side of ['south', 'east', 'north', 'west'] as const) {
@@ -287,6 +308,11 @@ function chooseInterchangeEnds(layout: StreetLayout, config: CityConfig, rng: Rn
   const total = rng.int(config.minInterchanges, config.maxInterchanges);
   chosen.push(...rng.shuffle(spare).slice(0, Math.max(0, total - chosen.length)));
   return chosen;
+}
+
+/** The grid line a street end belongs to: a column for north/south, a row for east/west. */
+function lineOf(end: StreetEnd): number {
+  return end.side === 'north' || end.side === 'south' ? end.i : end.j;
 }
 
 /** Is `point` to the left or right of someone driving along `line` at distance s? */

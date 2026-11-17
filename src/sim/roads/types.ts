@@ -51,6 +51,8 @@ export interface RoadEdge {
   length: number;
   /** Drawn as a bridge (ramps that cross the other side of the highway). */
   elevated: boolean;
+  /** Height of the bridge in the middle (m); 0 on flat roads. See bridgeHeight. */
+  peak: number;
   /** Ids of the movements that start at the end of this edge. */
   movements: number[];
 }

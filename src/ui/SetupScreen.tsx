@@ -128,12 +128,17 @@ export function SetupScreen({ session }: { session: Session }) {
             options={WEATHER}
             onChange={(weather: Weather) => session.updateSettings({ weather })}
           />
-          <Select
-            label="Time of day"
-            value={settings.timeOfDay}
-            options={TIME_OF_DAY}
-            onChange={(timeOfDay: TimeOfDay) => session.updateSettings({ timeOfDay })}
-          />
+          {session.fixedSettings.includes('timeOfDay') ? (
+            // This city is built for one time of day (Bayside is a night city).
+            <LockedSelect label="Time of day" value={settings.timeOfDay} note="night city" />
+          ) : (
+            <Select
+              label="Time of day"
+              value={settings.timeOfDay}
+              options={TIME_OF_DAY}
+              onChange={(timeOfDay: TimeOfDay) => session.updateSettings({ timeOfDay })}
+            />
+          )}
           <SoonSelect label="Radio" value={settings.radio} options={RADIO} />
         </section>
 
@@ -151,7 +156,10 @@ export function SetupScreen({ session }: { session: Session }) {
   );
 }
 
-/** Random city or the one you designed in the map editor, plus a link to the editor. */
+/**
+ * Random city, the ready-made Bayside, or the one you designed in the map editor, plus
+ * a link to the editor.
+ */
 function CityChoice() {
   const info = currentCity();
   const editorUrl = `${window.location.pathname}?editor`;
@@ -165,6 +173,14 @@ function CityChoice() {
           onClick={() => info.choice !== 'random' && chooseCity('random')}
         >
           Random city
+        </button>
+        <button
+          type="button"
+          className={info.choice === 'bayside' ? 'choice selected' : 'choice'}
+          title="A ready-made night city: beach, river, the Skyline Bridge"
+          onClick={() => info.choice !== 'bayside' && chooseCity('bayside')}
+        >
+          Bayside
         </button>
         <button
           type="button"
@@ -208,6 +224,20 @@ function Select<T extends string>({
             {LABELS[o] ?? o}
           </option>
         ))}
+      </select>
+    </label>
+  );
+}
+
+/** A setting the chosen city decides for itself: shown, but not changeable. */
+function LockedSelect({ label, value, note }: { label: string; value: string; note: string }) {
+  return (
+    <label className="soon">
+      <span>
+        {label} <em>{note}</em>
+      </span>
+      <select value={value} disabled>
+        <option value={value}>{LABELS[value] ?? value}</option>
       </select>
     </label>
   );

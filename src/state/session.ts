@@ -3,6 +3,7 @@ import type { City } from '../sim/city/generateCity';
 import type { Vec2 } from '../sim/geometry';
 import { TripClock } from '../sim/trip/clock';
 import { Trip } from '../sim/trip/trip';
+import type { CityLook } from './cities';
 import {
   clampMinutes,
   loadSave,
@@ -59,6 +60,10 @@ export interface SessionDeps {
   wallClock(): number;
   /** Time multiplier for checking long trips quickly (1 = real time). */
   speedUp?: number;
+  /** How the city is drawn (see cities.ts). Classic unless the city says otherwise. */
+  look?: CityLook;
+  /** Settings the city fixes (Bayside is always night). They override what's saved. */
+  fixedSettings?: Partial<Settings>;
 }
 
 export const BREAK_SECONDS = 5 * 60;
@@ -70,6 +75,9 @@ const PATH_SPACING = 10;
 export interface Session {
   store: StoreApi<SessionState>;
   city: City;
+  look: CityLook;
+  /** Names of the settings the city fixes, so the setup screen can lock them. */
+  fixedSettings: ReadonlyArray<keyof Settings>;
   /** The trip being driven, or null when not driving. */
   trip(): Trip | null;
   /** Trip time in seconds (frozen while paused). */
@@ -92,10 +100,14 @@ export function createSession(deps: SessionDeps): Session {
   let clock = new TripClock();
   let tripStartedAt = 0;
   let breakEndsAt = 0;
+  // The city's fixed settings win over the saved ones, but never overwrite them: go
+  // back to another city and your own choice is still there.
+  const fixed = deps.fixedSettings ?? {};
+  const inEffect = (settings: Settings): Settings => ({ ...settings, ...fixed });
 
   const store = createStore<SessionState>()(() => ({
     screen: 'setup',
-    settings: save.settings,
+    settings: inEffect(save.settings),
     history: save.history,
     paused: false,
     timeLeft: 0,
@@ -107,7 +119,7 @@ export function createSession(deps: SessionDeps): Session {
   const persist = (next: SaveData): void => {
     save = next;
     writeSave(deps.storage, save);
-    store.setState({ settings: save.settings, history: save.history });
+    store.setState({ settings: inEffect(save.settings), history: save.history });
   };
 
   /** Ends the current trip, saves it to history and shows the summary. */
@@ -141,6 +153,8 @@ export function createSession(deps: SessionDeps): Session {
   const session: Session = {
     store,
     city: deps.city,
+    look: deps.look ?? 'classic',
+    fixedSettings: Object.keys(fixed) as Array<keyof Settings>,
     trip: () => trip,
     tripTime,
 
@@ -151,7 +165,7 @@ export function createSession(deps: SessionDeps): Session {
     },
 
     startTrip() {
-      const { minutes, preference, traffic } = save.settings;
+      const { minutes, preference, traffic } = inEffect(save.settings);
       tripStartedAt = deps.wallClock();
       trip = new Trip({
         city: deps.city,

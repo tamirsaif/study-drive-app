@@ -3,7 +3,7 @@ import { occupiedSpots } from '../city/props';
 import { at } from '../geometry';
 import type { ParkingSpot } from '../roads/types';
 import type { Rng } from '../rng';
-import { pathTo, shortestTimesFrom, type EdgeFilter } from './pathfinding';
+import { aStar, pathTo, shortestTimesFrom, type EdgeFilter } from './pathfinding';
 import { chooseNextMovement, filterFor, RecentStreets, type RoutePreference } from './randomWalk';
 import {
   edgeSegment,
@@ -22,6 +22,10 @@ const FIT_SHARE = 0.04;
 const FIT_SECONDS = 6;
 /** Safety cap on detour steps while looking for a spot that fits. */
 const MAX_DETOUR_STEPS = 500;
+/** The view drive must fit in the spare time with this many seconds to spare. */
+const VIEW_MARGIN = 40;
+/** With less spare time than this (s), the view drive happens now or not at all. */
+const VIEW_LAST_CHANCE = 420;
 
 /**
  * Builds and changes the car's route: starting from a parked spot, wandering with
@@ -38,6 +42,13 @@ export class RoutePlanner {
   private readonly city: City;
   private readonly preference: RoutePreference;
   private readonly rng: Rng;
+  /**
+   * A ready-made city's best view (see Scenery.viewDrive): a road the trip drives once,
+   * if there is time. null once driven, or when the city has none.
+   */
+  private viewDrive: number | null;
+  /** The view drive waits until this little spare time is left (s); picked per trip. */
+  private viewAt: number | null = null;
 
   constructor(city: City, preference: RoutePreference, rng: Rng) {
     this.city = city;
@@ -46,6 +57,7 @@ export class RoutePlanner {
     this.speeds = speedsFor(city);
     this.recent = new RecentStreets(city.graph.edges);
     this.allowed = filterFor(city, preference);
+    this.viewDrive = city.scenery?.viewDrive ?? null;
     // Lots need proper driveway paths, so trips use curb spots, and only free ones:
     // spots with a parked car in them are never a start or a destination.
     const taken = occupiedSpots(city.props);
@@ -75,9 +87,34 @@ export class RoutePlanner {
     this.followMovement(mid);
   }
 
-  /** Keeps extending until the route reaches `seconds` of cruise driving past `s`. */
-  extendAhead(s: number, seconds: number): void {
-    while (this.route.nominalTimeBetween(s, this.route.length) < seconds) this.extendRandom();
+  /**
+   * Keeps extending until the route reaches `seconds` of cruise driving past `s`.
+   * `spare` is how long the trip can still wander before it must head for a parking
+   * spot (s); with enough of it, one extension is the drive to the city's best view.
+   */
+  extendAhead(s: number, seconds: number, spare = 0): void {
+    while (this.route.nominalTimeBetween(s, this.route.length) < seconds) {
+      const planned = this.route.nominalTimeBetween(s, this.route.length);
+      if (!this.takeViewDrive(spare - planned)) this.extendRandom();
+    }
+  }
+
+  /**
+   * Routes to the city's view road by the quickest way, once per trip, at a moment
+   * picked at random in the first half of the wandering. Skipped when it can't be
+   * reached (avoiding highways) or wouldn't fit in the time left. Returns true if the
+   * route was extended.
+   */
+  private takeViewDrive(spare: number): boolean {
+    if (this.viewDrive === null) return false;
+    this.viewAt ??= spare * this.rng.range(0.5, 0.95);
+    if (spare > this.viewAt && spare > VIEW_LAST_CHANCE) return false;
+    const target = this.viewDrive;
+    this.viewDrive = null;
+    const path = aStar(this.city.graph, this.speeds, this.lastEdge().ref, target, this.allowed);
+    if (!path || path.movements.length === 0 || path.time + VIEW_MARGIN > spare) return false;
+    for (const mid of path.movements) this.followMovement(mid);
+    return true;
   }
 
   /**

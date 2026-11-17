@@ -1,6 +1,8 @@
 import { formatClock } from '../lib/format';
 import { generateCity, type City } from '../sim/city/generateCity';
 import { checkPlan } from '../sim/city/planCheck';
+import { baysideCity } from '../sim/city/presets/bayside';
+import { BAYSIDE_STYLE, CLASSIC_STYLE, type CityStyle } from './cities';
 import { loadCityChoice, loadPlan, saveCityChoice, type CityChoice } from './cityPlanStorage';
 import { createSession, type Session, type SessionState } from './session';
 
@@ -30,34 +32,40 @@ export function currentCity(): CityInfo {
 }
 
 /**
- * Switches between the random city and yours. The city is built once per page, so
- * this saves the choice and reloads.
+ * Switches between the random city, yours and Bayside. The city is built once per
+ * page, so this saves the choice and reloads.
  */
 export function chooseCity(choice: CityChoice): void {
   saveCityChoice(window.localStorage, choice);
   window.location.reload();
 }
 
-/** Your city from the map editor if you chose it and it has no problems, else the seeded one. */
-function pickCity(params: URLSearchParams): City {
+/**
+ * The city this page drives: Bayside, or your city from the map editor if you chose it
+ * and it has no problems, or else the seeded random one.
+ */
+function pickCity(params: URLSearchParams): { city: City; style: CityStyle } {
   const storage = window.localStorage;
   const plan = loadPlan(storage);
   const mine = plan ? checkPlan(plan).city : null;
-  const choice = loadCityChoice(storage);
-  cityInfo = {
-    choice: choice === 'mine' && mine ? 'mine' : 'random',
-    myCityName: plan?.name ?? null,
-    myCityReady: mine !== null,
-  };
-  return cityInfo.choice === 'mine' && mine ? mine : generateCity(params.get('seed') ?? '1');
+  const saved = loadCityChoice(storage);
+  // "Mine" falls back to random while the saved map still has problems.
+  const choice = saved === 'mine' && !mine ? 'random' : saved;
+  cityInfo = { choice, myCityName: plan?.name ?? null, myCityReady: mine !== null };
+  if (choice === 'bayside') return { city: baysideCity(), style: BAYSIDE_STYLE };
+  if (choice === 'mine' && mine) return { city: mine, style: CLASSIC_STYLE };
+  return { city: generateCity(params.get('seed') ?? '1'), style: CLASSIC_STYLE };
 }
 
 export function appSession(): Session {
   if (instance) return instance;
   const params = new URLSearchParams(window.location.search);
   const speed = Number(params.get('speed'));
+  const { city, style } = pickCity(params);
   instance = createSession({
-    city: pickCity(params),
+    city,
+    look: style.look,
+    fixedSettings: style.fixedSettings,
     storage: window.localStorage,
     now: () => performance.now(),
     wallClock: () => Date.now(),

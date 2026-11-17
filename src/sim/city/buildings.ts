@@ -1,4 +1,4 @@
-import type { Rect } from '../geometry';
+import { distance, rectCenter, type Rect, type Vec2 } from '../geometry';
 import type { Rng } from '../rng';
 import type { Block, District } from './districts';
 
@@ -28,6 +28,11 @@ interface DistrictStyle {
   maxHeight: number;
 }
 
+/** Tallest a boosted downtown building's main block may get (m). */
+const MAX_BOOSTED = 140;
+/** Tallest any building may be with its upper tower (m): below the 180 m landmark. */
+const MAX_TOTAL = 170;
+
 const STYLES: Record<District, DistrictStyle> = {
   downtown: { plot: 34, gap: 2, minHeight: 30, maxHeight: 80 },
   commercial: { plot: 24, gap: 1.5, minHeight: 6, maxHeight: 15 },
@@ -39,9 +44,13 @@ const STYLES: Record<District, DistrictStyle> = {
  * Splits each building block's lot into a grid of plots sized for its district and
  * puts one box on each, with a gap so neighbours never touch. Parks and parking
  * lots get no buildings. Deterministic: the same seed gives the same skyline.
+ *
+ * `skylineBoost` above 1 makes downtown buildings taller the nearer they are to the
+ * middle of downtown, so the skyline builds up to a peak instead of a flat block.
  */
-export function buildingsFor(blocks: readonly Block[], rng: Rng): Building[] {
+export function buildingsFor(blocks: readonly Block[], rng: Rng, skylineBoost = 1): Building[] {
   const buildings: Building[] = [];
+  const core = downtownCore(blocks);
   for (const block of blocks) {
     if (block.use !== 'buildings') continue;
     const style = STYLES[block.district];
@@ -64,14 +73,19 @@ export function buildingsFor(blocks: readonly Block[], rng: Rng): Building[] {
           minY: cy - bh / 2,
           maxY: cy + bh / 2,
         };
-        const height = rng.range(style.minHeight, style.maxHeight);
+        // The boost is capped so no ordinary building outgrows the landmark tower.
+        const drawn = rng.range(style.minHeight, style.maxHeight);
+        const height =
+          block.district === 'downtown'
+            ? Math.min(MAX_BOOSTED, drawn * boostAt(core, { x: cx, y: cy }, skylineBoost))
+            : drawn;
         const isHouse = block.district === 'suburban';
         // Some downtown buildings step back into a slimmer tower above the main block.
         const tower =
           block.district === 'downtown' && rng.chance(0.6)
             ? {
                 footprint: shrink(footprint, rng.range(0.55, 0.75)),
-                height: height * rng.range(0.3, 0.7),
+                height: Math.min(height * rng.range(0.3, 0.7), MAX_TOTAL - height),
               }
             : null;
         const roofTop = tower ? tower.footprint : footprint;
@@ -89,6 +103,28 @@ export function buildingsFor(blocks: readonly Block[], rng: Rng): Building[] {
     }
   }
   return buildings;
+}
+
+/** The middle of the downtown blocks, and how far the furthest one is from it. */
+function downtownCore(blocks: readonly Block[]): { centre: Vec2; reach: number } | null {
+  const centres = blocks.filter((b) => b.district === 'downtown').map((b) => rectCenter(b.bounds));
+  if (centres.length === 0) return null;
+  const centre = {
+    x: centres.reduce((sum, c) => sum + c.x, 0) / centres.length,
+    y: centres.reduce((sum, c) => sum + c.y, 0) / centres.length,
+  };
+  return { centre, reach: Math.max(1, ...centres.map((c) => distance(c, centre))) };
+}
+
+/**
+ * Height multiplier: `boost` in the middle of downtown, easing down to 1 three
+ * quarters of the way to its edge. Squaring makes a clear peak with a wide base,
+ * the shape of a real skyline, rather than a gentle cone.
+ */
+function boostAt(core: { centre: Vec2; reach: number } | null, p: Vec2, boost: number): number {
+  if (!core || boost === 1) return 1;
+  const near = Math.max(0, 1 - distance(p, core.centre) / (core.reach * 0.75));
+  return 1 + (boost - 1) * near * near;
 }
 
 /** The same rectangle scaled about its centre. */

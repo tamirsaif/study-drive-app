@@ -324,6 +324,18 @@ The target is 60 fps on a laptop with integrated graphics, with a low-power mode
 
 **Default preset:** medium on integrated graphics, and high only if a first-run `benchmark()` comes in under 8 ms per frame. Switch to low automatically if frames stay slow for several seconds, as already planned.
 
+### Bayside: the first ready-made city (November 2026)
+
+A hand-designed night city you can pick on the setup screen ("Bayside"), next to the random city and your own. Its map is written out in `src/sim/city/presets/bayside.ts` in the same format the map editor uses, plus a few extras a random city doesn't have:
+
+- **Water:** the sea to the north with a sandy cove, promenade, pier and lifeguard towers; a river to the south with a riverside walk.
+- **The Skyline Bridge:** a tall bridge (14 m) from the highway straight up the main boulevard, with towers and cables framing the downtown skyline. Every trip of about 10 minutes or more drives in over it once (unless avoiding highways), so you always get that view.
+- **Highway:** nine interchanges (three each on the south, east and west sides), forest on its outer side, exit signs over the lanes and speed-limit signs.
+- **Details:** street-name signs at every crossing, blue signs to the landmarks, neon shop signs, shopfronts, benches and palms.
+- **Look:** always night (the time of day is locked); thinner haze so the whole skyline shows; no sun shadows (moonlight is too faint to show them).
+
+Scenery is placed by the simulation (`src/sim/city/scenery/`, tested in `tests/sim/bayside.test.ts`) and drawn by `src/render/scenery/`. Measured in dev at 1280×720 on an Apple M5: the bridge view is 129 draw calls and 450k triangles; driving through town with light traffic, 124–144 draw calls.
+
 ## Build phases
 
 Ten phases, each ending in something you can run and see. Each phase is one or a few Claude Code sessions plus your review.

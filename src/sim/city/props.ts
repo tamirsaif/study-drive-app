@@ -23,6 +23,8 @@ export interface StreetLight {
   pos: Vec2;
   /** Direction the lamp arm points (towards the road), radians. */
   heading: number;
+  /** Height of the ground under the pole (m), for lamps on a bridge. Usually absent. */
+  base?: number;
 }
 
 export interface ParkedCar {
@@ -69,7 +71,9 @@ export function buildProps(
     const lot = block.lot;
     // A pond park is a park with water in the middle: same trees, none in the pond.
     const pond = landmarks.find((l) => l.blockId === block.id && l.kind === 'pond');
-    if (block.use === 'park' || pond) {
+    // A Ferris wheel stands in a little park of its own.
+    const wheel = landmarks.find((l) => l.blockId === block.id && l.kind === 'wheel');
+    if (block.use === 'park' || pond || wheel) {
       // A loose grid with jitter and gaps reads as a natural park.
       const inset = 4;
       for (let x = lot.minX + inset; x <= lot.maxX - inset; x += PARK_TREE_SPACING) {
@@ -84,6 +88,7 @@ export function buildProps(
             y: clamp(y + jitterY, lot.minY + 2, lot.maxY - 2),
           };
           if (pond && onLandmark(pond, pos, 4)) continue;
+          if (wheel && onLandmark(wheel, pos, 10)) continue;
           trees.push({ pos, height, radius: height * 0.32 });
         }
       }

@@ -125,6 +125,8 @@ describe('saved city', () => {
     saveCityChoice(storage, 'mine');
     expect(loadPlan(storage)).toEqual(plan);
     expect(loadCityChoice(storage)).toBe('mine');
+    saveCityChoice(storage, 'bayside');
+    expect(loadCityChoice(storage)).toBe('bayside');
   });
 
   it('ignores broken saved data', () => {

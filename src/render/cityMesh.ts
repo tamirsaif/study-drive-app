@@ -13,10 +13,12 @@ import {
 import { bridgeHeight } from '../sim/roads/bridges';
 import { halfWidth, LANE_WIDTH, SIDEWALK_WIDTH } from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
-import { createBuildingMaterial } from './buildingMaterial';
+import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
 import { buildCityProps } from './cityProps';
 import { buildLandmarks } from './landmarks';
 import { toWorld } from './coords';
+import { buildSceneryView } from './scenery';
+import { densify } from './scenery/solidBuilder';
 
 /**
  * Builds the 3D city from the simulation's layout. Everything is merged or instanced
@@ -75,8 +77,10 @@ export interface CityMesh {
   setNight(night: number): void;
   /** 0 (dry) to 1 (soaked): darker, shinier roads and ground. */
   setWet(wet: number): void;
-  /** Slow animation (landmark neon, Ferris wheels). `time` in seconds. */
-  update(time: number): void;
+  /** The sky that water reflects: horizon colour, moon colour, direction to the moon. */
+  setSky(horizon: string, moon: string, moonDir: THREE.Vector3): void;
+  /** Slow animation (neon, Ferris wheels, water). `time` in seconds. */
+  update(time: number, camera: THREE.Vector3): void;
   dispose(): void;
 }
 
@@ -88,10 +92,16 @@ export function buildCityMesh(city: City): CityMesh {
   group.name = 'city';
 
   const groundMaterial = new THREE.MeshLambertMaterial({ color: GROUND_COLOR });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), groundMaterial);
-  ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = true;
-  group.add(ground);
+  // A waterfront city has its own land, shaped round the sea and the river.
+  const scenery = city.scenery ? buildSceneryView(city, city.scenery, BUILDING_BASE) : null;
+  if (scenery) {
+    group.add(scenery.group);
+  } else {
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), groundMaterial);
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    group.add(ground);
+  }
 
   const roads = roadSurfaces(city);
   // Roads get a material with a shine (specular highlight) that's off when dry, so
@@ -119,9 +129,15 @@ export function buildCityMesh(city: City): CityMesh {
       buildings.setNight(night);
       props.setNight(night);
       landmarks.setNight(night);
+      scenery?.setNight(night);
     },
-    update(time) {
+    setSky(horizon, moon, moonDir) {
+      scenery?.setSky(horizon, moon, moonDir);
+    },
+    update(time, camera) {
       landmarks.update(time);
+      buildings.update(time);
+      scenery?.update(time, camera);
     },
     setWet(wet) {
       roadMaterial.color.setScalar(1 - WET_DARKEN * wet);
@@ -133,6 +149,8 @@ export function buildCityMesh(city: City): CityMesh {
     dispose() {
       props.dispose();
       landmarks.dispose();
+      scenery?.dispose();
+      groundMaterial.dispose();
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
@@ -249,16 +267,18 @@ function roadSurfaces(city: City): THREE.Mesh {
 
   for (const edge of edges) {
     const hw = halfWidth(edge.type);
-    const lift = edge.elevated ? (d: number) => bridgeHeight(d, edge.length) : undefined;
+    const lift = liftOf(edge);
+    // A bridge's height only follows the line's points, so give it plenty of them.
+    const line = lift ? densify(edge.centerline) : edge.centerline;
     if (edge.type === 'ramp') {
-      mesh.ribbon(edge.centerline, -hw, hw, Y.road, ROAD_COLORS.ramp, lift);
+      mesh.ribbon(line, -hw, hw, Y.road, ROAD_COLORS.ramp, lift);
       // A darker side skirt so bridges read as solid decks.
       if (lift) {
-        mesh.ribbon(edge.centerline, -hw - 0.3, -hw, Y.road + 0.6, '#3d4048', lift);
-        mesh.ribbon(edge.centerline, hw, hw + 0.3, Y.road + 0.6, '#3d4048', lift);
+        mesh.ribbon(line, -hw - 0.3, -hw, Y.road + 0.6, '#3d4048', lift);
+        mesh.ribbon(line, hw, hw + 0.3, Y.road + 0.6, '#3d4048', lift);
       }
     } else {
-      mesh.ribbon(edge.centerline, 0, hw, Y.road, ROAD_COLORS[edge.type]);
+      mesh.ribbon(line, 0, hw, Y.road, ROAD_COLORS[edge.type], lift);
     }
   }
 
@@ -270,6 +290,11 @@ function roadSurfaces(city: City): THREE.Mesh {
   return mesh.build();
 }
 
+/** A bridge's height along its length, or undefined for a flat road. */
+function liftOf(edge: City['graph']['edges'][number]): ((d: number) => number) | undefined {
+  return edge.elevated ? (d) => bridgeHeight(d, edge.length, edge.peak) : undefined;
+}
+
 /**
  * Markings: dashed yellow centre lines on two-way streets, dashed white lines between
  * lanes, and zebra crossings where streets meet at an intersection.
@@ -278,12 +303,13 @@ function laneMarkings(city: City): THREE.Mesh {
   const mesh = new FlatMesh();
   const { edges, nodes } = city.graph;
   for (const edge of edges) {
+    const lift = liftOf(edge);
     if (edge.twin !== null && edge.id < edge.twin) {
-      dashes(mesh, edge.centerline, 0, '#e8c547');
+      dashes(mesh, edge.centerline, 0, '#e8c547', lift);
     }
     for (let i = 1; i < edge.lanes; i++) {
       const between = ((edge.laneOffsets[i - 1] ?? 0) + (edge.laneOffsets[i] ?? 0)) / 2;
-      dashes(mesh, edge.centerline, between, '#f2f2f2');
+      dashes(mesh, edge.centerline, between, '#f2f2f2', lift);
     }
     // Zebra crossing across this direction's half, just before an intersection.
     if (edge.twin !== null && nodes[edge.to]?.kind === 'intersection') {
@@ -310,11 +336,19 @@ function laneMarkings(city: City): THREE.Mesh {
   return mesh.build();
 }
 
-function dashes(mesh: FlatMesh, line: Polyline, offset: number, color: string): void {
+function dashes(
+  mesh: FlatMesh,
+  line: Polyline,
+  offset: number,
+  color: string,
+  lift?: (d: number) => number,
+): void {
   const total = polylineLength(line);
   for (let s = DASH_GAP / 2; s + DASH < total; s += DASH + DASH_GAP) {
     const piece = slicePolyline(line, s, s + DASH);
-    mesh.ribbon(piece, offset - MARK_HALF_WIDTH, offset + MARK_HALF_WIDTH, Y.marking, color);
+    // Each dash is short, so on a bridge it sits at the height of where it starts.
+    const y = Y.marking + (lift ? lift(s + DASH / 2) : 0);
+    mesh.ribbon(piece, offset - MARK_HALF_WIDTH, offset + MARK_HALF_WIDTH, y, color);
   }
 }
 
@@ -351,7 +385,11 @@ function blockSlabs(city: City): THREE.Group {
  * Buildings: walls with windows (see buildingMaterial), a slimmer upper tower on some
  * downtown buildings, pitched roofs on houses, and small boxes on flat roofs.
  */
-function buildingMeshes(city: City): { group: THREE.Group; setNight(night: number): void } {
+function buildingMeshes(city: City): {
+  group: THREE.Group;
+  setNight(night: number): void;
+  update(time: number): void;
+} {
   const walls = createBuildingMaterial(BUILDING_BASE);
   const list = city.buildings;
   const towers = list.filter((b) => b.tower !== null);
@@ -359,8 +397,16 @@ function buildingMeshes(city: City): { group: THREE.Group; setNight(night: numbe
   const units = list.flatMap((b) => b.roofUnits.map((r) => ({ rect: r, top: topOf(b) })));
 
   const box = new THREE.BoxGeometry(1, 1, 1);
-  const main = new THREE.InstancedMesh(box, walls.material, list.length);
-  const upper = new THREE.InstancedMesh(box, walls.material, Math.max(1, towers.length));
+  // Each building tells the wall shader its district's style (houses, shops, towers).
+  const styled = (items: typeof list): THREE.BoxGeometry => {
+    const geometry = box.clone();
+    const styles = new Float32Array(Math.max(1, items.length));
+    items.forEach((b, i) => (styles[i] = BUILDING_STYLE[b.district]));
+    geometry.setAttribute('aStyle', new THREE.InstancedBufferAttribute(styles, 1));
+    return geometry;
+  };
+  const main = new THREE.InstancedMesh(styled(list), walls.material, list.length);
+  const upper = new THREE.InstancedMesh(styled(towers), walls.material, Math.max(1, towers.length));
   upper.count = towers.length;
   const roofBoxes = new THREE.InstancedMesh(
     box,
@@ -421,7 +467,11 @@ function buildingMeshes(city: City): { group: THREE.Group; setNight(night: numbe
     mesh.receiveShadow = true;
     group.add(mesh);
   }
-  return { group, setNight: (night) => walls.setNight(night) };
+  return {
+    group,
+    setNight: (night) => walls.setNight(night),
+    update: (time) => walls.setTime(time),
+  };
 }
 
 /** Height of the highest flat roof of a building (where roof units sit). */
@@ -447,9 +497,10 @@ function gableGeometry(): THREE.BufferGeometry {
 function bridgePillars(city: City): THREE.InstancedMesh {
   const spots: Array<{ x: number; z: number; h: number }> = [];
   for (const edge of city.graph.edges) {
-    if (!edge.elevated) continue;
+    // Ramp bridges only: a waterfront city's big bridges bring their own pillars.
+    if (!edge.elevated || edge.type !== 'ramp') continue;
     for (let d = PILLAR_SPACING; d < edge.length - PILLAR_SPACING / 2; d += PILLAR_SPACING) {
-      const h = bridgeHeight(d, edge.length);
+      const h = bridgeHeight(d, edge.length, edge.peak);
       if (h < 2.5) continue;
       const p = slicePolyline(edge.centerline, d, d + 0.01)[0];
       if (!p) continue;

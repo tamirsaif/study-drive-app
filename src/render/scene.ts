@@ -90,6 +90,8 @@ export class SceneRenderer {
   private preset: LightingPreset = this.env.lighting;
   private unsubscribe: () => void = () => undefined;
   private stats: { begin(): void; end(): void; dom: HTMLElement } | null = null;
+  /** Dev builds: a fixed camera for looking round the city from the console. */
+  private debugView: [THREE.Vector3, THREE.Vector3] | null = null;
   private disposed = false;
   private lastFrameMs = 0;
   private lastStatusMs = 0;
@@ -176,7 +178,23 @@ export class SceneRenderer {
     this.resize();
 
     if (mode === 'drive') window.addEventListener('keydown', this.onKey);
-    if (import.meta.env.DEV) void this.attachStats();
+    if (import.meta.env.DEV) {
+      void this.attachStats();
+      (window as unknown as { sceneCity?: unknown }).sceneCity = city;
+      // Draws one frame now, even while the tab is hidden (for measuring).
+      (window as unknown as { sceneFrame?: unknown }).sceneFrame = (): void => this.frame();
+      // sceneLook(x, y, height, toX, toY, toHeight) in map meters; sceneLook() resets.
+      (window as unknown as { sceneLook?: unknown }).sceneLook = (...v: number[]): void => {
+        const [x = 0, y = 0, h = 2, tx = 0, ty = 0, th = 0] = v;
+        this.debugView =
+          v.length === 0
+            ? null
+            : [
+                new THREE.Vector3(...toWorld({ x, y }, h)),
+                new THREE.Vector3(...toWorld({ x: tx, y: ty }, th)),
+              ];
+      };
+    }
     driveStore.setState({ cameraMode: 'driver' });
   }
 
@@ -218,7 +236,7 @@ export class SceneRenderer {
     if (this.trip) this.drawDrive(now, dt, this.trip);
     else this.drawPreview(now);
     this.followWithSun();
-    this.city.update(now / 1000);
+    this.city.update(now / 1000, this.view.camera.position);
     // The sky dome and the rain always surround the camera.
     this.sky.mesh.position.copy(this.view.camera.position);
     this.rain.update(now / 1000, this.view.camera.position, this.velocity);
@@ -238,7 +256,7 @@ export class SceneRenderer {
    * shadows, rain, wet roads and how far the camera sees.
    */
   private applyEnvironment({ timeOfDay, weather }: Pick<Settings, 'timeOfDay' | 'weather'>): void {
-    const env = environmentFor(timeOfDay, weather);
+    const env = environmentFor(timeOfDay, weather, this.session.look);
     const p = env.lighting;
     this.env = env;
     this.preset = p;
@@ -260,6 +278,7 @@ export class SceneRenderer {
     // Overcast: no crisp sun shadows, which also skips the shadow pass entirely.
     this.sun.castShadow = env.shadows;
     this.city.setWet(env.wet);
+    this.city.setSky(p.skyHorizon, p.sunColor, sunDirection(p));
     this.rain.setAmount(env.rain, this.ambientBrightness());
     // Don't draw what the fog hides anyway; the sky dome shrinks to stay in range.
     const camera = this.view.camera;
@@ -331,6 +350,12 @@ export class SceneRenderer {
     const spot = this.parkedAt;
     this.car.group.position.set(...toWorld(spot.pos));
     this.car.group.rotation.y = yawFromHeading(spot.heading);
+    if (this.debugView) {
+      const [eye, target] = this.debugView;
+      this.view.camera.position.copy(eye);
+      this.view.camera.lookAt(target);
+      return;
+    }
     // Behind-left of the car (it's parked at the right-hand curb, so left is the road).
     const angle =
       spot.heading + (3 * Math.PI) / 4 + ORBIT_SWAY * Math.sin((now / 1000) * ORBIT_SPEED);

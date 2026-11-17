@@ -11,6 +11,7 @@ import { DEFAULT_CITY_CONFIG, type CityConfig } from './config';
 import { buildingsFor, type Building } from './buildings';
 import { assignDistricts, type Block } from './districts';
 import { buildProps, type Props } from './props';
+import { buildScenery, type Scenery } from './scenery';
 import {
   buildLayout,
   lineTypeOf,
@@ -37,6 +38,8 @@ export interface City {
   props: Props;
   /** Landmarks placed in the map editor (none in a random city). */
   landmarks: Landmark[];
+  /** Water, bridges, forest, signs and neon: only in a ready-made waterfront city. */
+  scenery: Scenery | null;
 }
 
 /**
@@ -74,7 +77,7 @@ export function generateCityFromPlan(
 /** Everything after the street layout and districts: roads, buildings, parking, props. */
 function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks: Block[]): City {
   const rng = createRng(seed);
-  const buildings = buildingsFor(blocks, rng.fork('buildings'));
+  const buildings = buildingsFor(blocks, rng.fork('buildings'), config.skylineBoost);
 
   // Street nodes: every lattice point that still has streets. Two streets = a bend.
   const builder = new GraphBuilder();
@@ -118,6 +121,22 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
     b.use === 'landmark' && b.landmark ? [placeLandmark(b.landmark, b.id, b.lot)] : [],
   );
   const props = buildProps(blocks, parking.spots, rng.fork('props'), landmarks);
+  const scenery = config.waterfront
+    ? buildScenery(
+        {
+          config,
+          layout,
+          graph,
+          ring: highway.ring,
+          interchanges: highway.interchanges,
+          blocks,
+          buildings,
+          props,
+          landmarks,
+        },
+        rng.fork('scenery'),
+      )
+    : null;
 
   return {
     seed,
@@ -132,6 +151,7 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
     lots: parking.lots,
     props,
     landmarks,
+    scenery,
   };
 }
 

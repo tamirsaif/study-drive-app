@@ -110,4 +110,35 @@ describe('session', () => {
       preference: 'avoidHighways',
     });
   });
+
+  it('lets a city fix a setting without overwriting your saved choice', () => {
+    const clock = new FakeClock();
+    const storage = new MemoryStorage();
+    const mine = createSession({
+      city: cityFor(1),
+      storage,
+      now: () => clock.ms,
+      wallClock: () => 0,
+    });
+    mine.updateSettings({ timeOfDay: 'morning' });
+
+    // Bayside is a night city: night is in effect, and the setup screen locks it.
+    const bayside = createSession({
+      city: cityFor(1),
+      storage,
+      now: () => clock.ms,
+      wallClock: () => 0,
+      look: 'neonNight',
+      fixedSettings: { timeOfDay: 'night' },
+    });
+    expect(bayside.store.getState().settings.timeOfDay).toBe('night');
+    expect(bayside.fixedSettings).toEqual(['timeOfDay']);
+    expect(bayside.look).toBe('neonNight');
+    bayside.updateSettings({ minutes: 50 });
+    expect(bayside.store.getState().settings.timeOfDay).toBe('night');
+
+    // Back in another city, your own morning is still there.
+    expect(loadSave(storage).settings.timeOfDay).toBe('morning');
+    expect(loadSave(storage).settings.minutes).toBe(50);
+  });
 });

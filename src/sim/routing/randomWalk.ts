@@ -91,6 +91,10 @@ export function interestFor(city: City): Float64Array {
     const mid = pointAlong(e.centerline, e.length / 2).pos;
     if (downtown.some((r) => near(r, mid, 12))) interest[e.id] = DOWNTOWN_BONUS;
   }
+  // A ready-made city can mark roads worth driving for the view (bridge, seafront).
+  for (const [id, pull] of city.scenery?.scenicEdges ?? []) {
+    interest[id] = (interest[id] ?? 1) * pull;
+  }
   interestCache.set(city, interest);
   return interest;
 }

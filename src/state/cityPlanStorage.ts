@@ -10,7 +10,9 @@ import type { KeyValueStorage } from './persistence';
 export const PLAN_KEY = 'roadTripStudy.cityPlan';
 export const CITY_CHOICE_KEY = 'roadTripStudy.city';
 
-export type CityChoice = 'random' | 'mine';
+/** 'random': a seeded city. 'mine': yours from the map editor. 'bayside': the ready-made one. */
+export type CityChoice = 'random' | 'mine' | 'bayside';
+const CHOICES: readonly CityChoice[] = ['random', 'mine', 'bayside'];
 
 export function loadPlan(storage: KeyValueStorage): CityPlan | null {
   try {
@@ -31,7 +33,8 @@ export function savePlan(storage: KeyValueStorage, plan: CityPlan): void {
 
 export function loadCityChoice(storage: KeyValueStorage): CityChoice {
   try {
-    return storage.getItem(CITY_CHOICE_KEY) === 'mine' ? 'mine' : 'random';
+    const saved = storage.getItem(CITY_CHOICE_KEY) as CityChoice | null;
+    return saved && CHOICES.includes(saved) ? saved : 'random';
   } catch {
     return 'random';
   }

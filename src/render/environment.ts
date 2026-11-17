@@ -98,6 +98,29 @@ export const LIGHTING: Record<TimeOfDay, LightingPreset> = {
   },
 };
 
+/**
+ * Night in a ready-made neon city (the 'neonNight' look). The haze is thinner and the
+ * view much longer than the classic night, so the whole skyline shows from the bridge,
+ * and the sky glows faintly purple near the horizon, as it does over a real city.
+ */
+export const NEON_NIGHT: LightingPreset = {
+  skyTop: '#04060e',
+  skyHorizon: '#2b2452',
+  fogColor: '#16152b',
+  fogNear: 140,
+  fogFar: 1700,
+  sunColor: '#93a8ff',
+  sunIntensity: 0.3,
+  sunElevation: 32,
+  sunAzimuth: 20,
+  hemiSky: '#4c568c',
+  hemiGround: '#1b1d2b',
+  hemiIntensity: 0.9,
+  night: 1,
+  bloomStrength: 0.5,
+  bloomThreshold: 0.72,
+};
+
 /** Unit vector pointing from the ground towards the sun, in world coordinates. */
 export function sunDirection(preset: LightingPreset): THREE.Vector3 {
   const el = THREE.MathUtils.degToRad(preset.sunElevation);

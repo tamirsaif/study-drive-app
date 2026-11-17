@@ -294,7 +294,7 @@ export class Trip {
         this.planFinalLeg();
         this.phase = 'finalLeg';
       } else {
-        this.planner.extendAhead(this.distance, LOOKAHEAD_TIME);
+        this.planner.extendAhead(this.distance, LOOKAHEAD_TIME, this.timeLeft - COMMIT_TIME);
       }
       return;
     }
