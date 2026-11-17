@@ -1,25 +1,33 @@
 import { describe, expect, it } from 'vitest';
 import type { City } from '../../src/sim/city/generateCity';
 import { baysideCity } from '../../src/sim/city/presets/bayside';
-import { at, distance, pointAlong, polylineLength, type Vec2 } from '../../src/sim/geometry';
-import { bridgeHeight } from '../../src/sim/roads/bridges';
+import {
+  at,
+  distance,
+  pointAlong,
+  polylineLength,
+  type Polyline,
+  type Vec2,
+} from '../../src/sim/geometry';
+import { liftAt, RAMP_DECK } from '../../src/sim/roads/bridges';
+import { halfWidth } from '../../src/sim/roads/profiles';
 import type { RoadEdge } from '../../src/sim/roads/types';
 import { cityFor } from './cities';
 
 /**
- * Flyover ramps cross the highway (and other ramps) on a bridge. Wherever a flyover
- * passes over another lane, it must be either at road level (where it splits off or
- * joins) or high enough for cars to drive underneath: never in between, where cars
- * would drive through the deck.
+ * Flyover ramps cross the highway (and other ramps) on a bridge. Wherever a flyover's
+ * deck, with the low wall along each edge, is beside or over a lane, it must be either
+ * at road level (where it splits off or joins) or high enough for the tallest car (a
+ * van) to drive underneath: never in between, where a car would drive through it.
  */
 
-/** Two lanes this close (m, centre to centre) would have their cars touching. */
-const TOUCHING = 2.6;
-/** A deck this high (m) leaves room underneath for a car and the deck itself. */
-const CLEARANCE = 5;
+/** Half the widest car, mirrors included (m). */
+const CAR_HALF = 1.05;
+/** The tallest car (a van) plus a little air (m). */
+const CAR_TOP = 2.4;
 /** Below this height (m) the ramp still counts as being at road level. */
-const AT_GRADE = 0.3;
-/** Roads meet at their shared junctions; overlaps right next to one don't count. */
+const AT_GRADE = 0.15;
+/** Roads meet at a ramp junction; overlaps right next to one don't count. */
 const NEAR_JUNCTION = 25;
 
 interface Sample {
@@ -27,42 +35,59 @@ interface Sample {
   height: number;
 }
 
-function samples(edge: RoadEdge, lane: number, step: number): Sample[] {
-  const line = at(edge.laneCenterlines, lane);
+function along(line: Polyline, step: number, height: (d: number) => number): Sample[] {
   const len = polylineLength(line);
   const out: Sample[] = [];
-  for (let s = 0; s <= len; s += step) {
-    const d = (s / len) * edge.length;
-    out.push({
-      pos: pointAlong(line, s).pos,
-      height: edge.elevated ? bridgeHeight(d, edge.length, edge.peak) : 0,
-    });
-  }
+  for (let s = 0; s <= len; s += step)
+    out.push({ pos: pointAlong(line, s).pos, height: height(s) });
   return out;
 }
 
-/** Spots where a flyover would cut through a car on another lane. */
+function laneSamples(edge: RoadEdge): Sample[] {
+  return edge.laneCenterlines.flatMap((line) => {
+    const scaleToEdge = edge.length / polylineLength(line);
+    return along(line, 2, (s) => liftAt(edge, s * scaleToEdge));
+  });
+}
+
+/** Spots where a flyover's deck would cut through a car on another lane. */
 function clashes(city: City): string[] {
-  const { edges, nodes } = city.graph;
-  const others = edges.filter((e) => e.type === 'highway' || e.type === 'ramp');
-  const otherSamples = others.map((e) =>
-    Array.from({ length: e.lanes }, (_, lane) => samples(e, lane, 2)).flat(),
-  );
+  const { edges, nodes, movements } = city.graph;
+  const lanes = [
+    ...edges
+      .filter((e) => e.type === 'highway' || e.type === 'ramp' || e.type === 'arterial')
+      .map((e) => ({ id: `road ${e.id}`, edge: e.id, samples: laneSamples(e) })),
+    ...movements.map((m) => ({
+      id: `turn ${m.id}`,
+      edge: -1,
+      samples: along(m.path, 2, () => 0),
+    })),
+  ];
+  const reach = halfWidth('ramp') + RAMP_DECK.ledge + CAR_HALF;
   const found: string[] = [];
   for (const fly of edges.filter((e) => e.type === 'ramp' && e.elevated)) {
-    const ends = [fly.from, fly.to].map((n) => at(nodes, n).pos);
-    for (const p of samples(fly, 0, 2)) {
-      if (p.height < AT_GRADE || p.height >= CLEARANCE) continue;
-      if (ends.some((end) => distance(end, p.pos) < NEAR_JUNCTION)) continue;
-      others.forEach((other, k) => {
-        if (other.id === fly.id) return;
-        for (const q of otherSamples[k] ?? []) {
-          if (distance(p.pos, q.pos) > TOUCHING) continue;
-          if (Math.abs(p.height - q.height) < AT_GRADE) continue;
-          found.push(`ramp ${fly.id} at ${p.height.toFixed(1)} m over road ${other.id}`);
-          return;
+    const junctions = [fly.from, fly.to]
+      .filter((n) => at(nodes, n).kind === 'rampJunction')
+      .map((n) => at(nodes, n).pos);
+    for (const p of along(fly.centerline, 1, (d) => liftAt(fly, d))) {
+      if (p.height < AT_GRADE) continue;
+      if (junctions.some((end) => distance(end, p.pos) < NEAR_JUNCTION)) continue;
+      const bottom = p.height - RAMP_DECK.depth;
+      const top = p.height + RAMP_DECK.wall;
+      for (const lane of lanes) {
+        if (lane.edge === fly.id) continue;
+        const hit = lane.samples.find(
+          (q) =>
+            distance(p.pos, q.pos) < reach &&
+            bottom < q.height + CAR_TOP &&
+            top > q.height &&
+            Math.abs(p.height - q.height) > AT_GRADE,
+        );
+        if (hit) {
+          found.push(`ramp ${fly.id} at ${p.height.toFixed(1)} m over ${lane.id}`);
+          break;
         }
-      });
+      }
     }
   }
   return found;
@@ -75,5 +100,17 @@ describe('flyover ramps', () => {
 
   it('never cut through traffic in Bayside', () => {
     expect(clashes(baysideCity())).toEqual([]);
+  });
+
+  it('stay at road level until they are clear of the highway, then climb', () => {
+    const city = baysideCity();
+    const flyovers = city.graph.edges.filter((e) => e.type === 'ramp' && e.elevated);
+    expect(flyovers.length).toBeGreaterThan(0);
+    for (const fly of flyovers) {
+      // The end that touches the highway is flat for a while; the climb still
+      // reaches full height somewhere in the middle.
+      expect(Math.max(fly.flatStart, fly.flatEnd)).toBeGreaterThan(10);
+      expect(liftAt(fly, fly.length / 2)).toBeGreaterThan(5);
+    }
   });
 });

@@ -20,8 +20,9 @@ import {
 } from '../geometry';
 import type { Rng } from '../rng';
 import type { GraphBuilder } from './graphBuilder';
-import { halfWidth, laneOffsets, PROFILES } from './profiles';
-import type { TurnKind } from './types';
+import { RAMP_DECK } from './bridges';
+import { halfWidth, LANE_WIDTH, laneOffsets, PROFILES } from './profiles';
+import type { RoadGraph, TurnKind } from './types';
 
 /** The ramp junction sits this far inside the highway's centerline. */
 const RAMP_JUNCTION_TO_HIGHWAY = 70;
@@ -32,10 +33,19 @@ const FAR_SIDE_RAMP_SPREAD = 110;
 const RAMP_HIGHWAY_HANDLE = 45;
 const RAMP_JUNCTION_HANDLE = 30;
 const RAMP_SEGMENTS = 32;
-/** Flyovers cross the highway this far past where they leave it (m). */
-const FLYOVER_CROSS_AT = 75;
-/** Flyover centre lines run this far outside the highway's edge (m), so decks clear it. */
-const FLYOVER_CLEARANCE = 4.5;
+/**
+ * A flyover's shape, in meters along the highway from where it leaves: it is fully out
+ * beside the road by FLYOVER_OUT_AT, and crosses over between FLYOVER_CROSS_END minus
+ * FLYOVER_CROSS_LENGTH and FLYOVER_CROSS_END. The climb (45 m, see bridges.ts) starts
+ * once it is clear of the lanes, so it is high enough by the time it crosses.
+ */
+const FLYOVER_OUT_AT = 42;
+const FLYOVER_CROSS_END = 98;
+const FLYOVER_CROSS_LENGTH = 30;
+/** Running beside the highway, the flyover's centre sits this much past the clearance (m). */
+const FLYOVER_BESIDE_MARGIN = 0.4;
+/** Half the widest car, mirrors included (m). */
+const CAR_HALF_WIDTH = 1.05;
 const FLYOVER_SEGMENTS = 14;
 /**
  * Arc corners are made of straight pieces about this long (m). The car's steering
@@ -324,10 +334,12 @@ function lineOf(end: StreetEnd): number {
  * The line of a flyover ramp, from the highway's right lane at `start` (heading `dir`,
  * beside `middle` on the highway's middle line) to a junction on the far side of the
  * highway. Waypoints, in meters along the highway and out to the side:
- * - it eases out beside the road, clear of the lanes, while it climbs;
- * - it crosses the whole highway only once it is at full height (BRIDGE_HEIGHT is
- *   reached after 45 m, see bridges.ts), well clear of the cars underneath;
- * - it comes down on the far side into the junction.
+ * - it eases out beside the road at road level, until its deck is clear of the lanes
+ *   (only then does it start to climb: see flyoverFlats);
+ * - it runs on beside the road while it climbs;
+ * - it crosses the whole highway only once it is high enough for any car, even a
+ *   van, to pass underneath;
+ * - it curves down on the far side into the junction.
  */
 export function flyoverLine(start: Vec2, dir: Vec2, middle: Vec2, junction: Vec2): Polyline {
   // "Out" points away from the junction, to the side the ramp leaves on.
@@ -337,31 +349,78 @@ export function flyoverLine(start: Vec2, dir: Vec2, middle: Vec2, junction: Vec2
   const point = (along: number, side: number): Vec2 =>
     add(middle, add(scale(dir, along), scale(out, side)));
   const ahead = Math.max(0, (junction.x - middle.x) * dir.x + (junction.y - middle.y) * dir.y);
-  const cross = Math.min(FLYOVER_CROSS_AT, ahead - 35);
-  const beside = halfWidth('highway') + FLYOVER_CLEARANCE;
-  const waypoints = [start, point(cross - 30, beside), point(cross, -beside), junction];
-  return hermiteThrough(waypoints, dir);
+  const crossEnd = Math.min(FLYOVER_CROSS_END, ahead - 12);
+  const crossStart = crossEnd - FLYOVER_CROSS_LENGTH;
+  const beside = flyoverClearance() + FLYOVER_BESIDE_MARGIN;
+  const p1 = point(Math.min(FLYOVER_OUT_AT, crossStart - 10), beside);
+  const p2 = point(crossStart, beside);
+  const p3 = point(crossEnd, -beside);
+  // Leave, run beside and start the crossing straight along the highway; then head
+  // for the junction the way a driver would, aiming between where it came from and
+  // where it is going.
+  const tangents = [dir, dir, dir, normalize(sub(junction, p2)), normalize(sub(junction, p3))];
+  return hermitePath([start, p1, p2, p3, junction], tangents);
 }
 
 /**
- * A smooth curve through `points`, starting along `startDir`: each piece is a cubic
- * whose end directions are shared with its neighbours, so the heading never jumps.
+ * How far from the highway's middle line (m) a flyover's centre must be for its deck
+ * to be clear of every car on the highway: the outer lane's edge, half a wide car
+ * leaning over it, and half the deck.
  */
-function hermiteThrough(points: Vec2[], startDir: Vec2): Polyline {
-  const tangent = (i: number): Vec2 => {
-    const prev = at(points, Math.max(0, i - 1));
-    const next = at(points, Math.min(points.length - 1, i + 1));
-    if (i === 0) return scale(normalize(startDir), distance(at(points, 0), at(points, 1)));
-    return scale(sub(next, prev), i === points.length - 1 ? 1 : 0.5);
-  };
+export function flyoverClearance(): number {
+  const lanesEdge = PROFILES.highway.medianHalf + PROFILES.highway.lanes * LANE_WIDTH;
+  return lanesEdge + CAR_HALF_WIDTH + halfWidth('ramp') + RAMP_DECK.ledge;
+}
+
+/**
+ * The flat road at each end of each flyover: from the end that touches the highway,
+ * up to where the deck is clear of the highway's lanes. Until then the ramp stays at
+ * road level, so it never rises through a car still driving in the right lane.
+ * Run after the graph is finished (the lines are trimmed by then).
+ */
+export function setFlyoverFlats(graph: RoadGraph, ring: Polyline): void {
+  const clear = flyoverClearance();
+  for (const edge of graph.edges) {
+    if (edge.type !== 'ramp' || !edge.elevated) continue;
+    const line = edge.centerline;
+    const len = polylineLength(line);
+    const flatFrom = (points: (d: number) => Vec2): number => {
+      for (let d = 0; d < len / 2; d += 0.5) {
+        if (distanceToPolyline(points(d), ring) >= clear) return d;
+      }
+      return 0;
+    };
+    edge.flatStart = flatFrom((d) => pointAlong(line, d).pos);
+    edge.flatEnd = flatFrom((d) => pointAlong(line, len - d).pos);
+  }
+}
+
+/** Shortest distance from p to a polyline. */
+function distanceToPolyline(p: Vec2, line: Polyline): number {
+  let best = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const a = at(line, i - 1);
+    const ab = sub(at(line, i), a);
+    const len2 = ab.x * ab.x + ab.y * ab.y;
+    const t =
+      len2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2)) : 0;
+    best = Math.min(best, distance(p, add(a, scale(ab, t))));
+  }
+  return best;
+}
+
+/**
+ * A smooth curve through `points`, leaving each one along its tangent. Each piece is
+ * a cubic with handles a third of its length, so the heading never jumps.
+ */
+function hermitePath(points: Vec2[], tangents: Vec2[]): Polyline {
   const out: Polyline = [];
   for (let i = 0; i < points.length - 1; i++) {
     const a = at(points, i);
     const b = at(points, i + 1);
-    const ta = tangent(i);
-    const tb = tangent(i + 1);
+    const handle = distance(a, b) / 3;
     const piece = sampleCubicBezier(
-      [a, add(a, scale(ta, 1 / 3)), sub(b, scale(tb, 1 / 3)), b],
+      [a, add(a, scale(at(tangents, i), handle)), sub(b, scale(at(tangents, i + 1), handle)), b],
       FLYOVER_SEGMENTS,
     );
     out.push(...(i === 0 ? piece : piece.slice(1)));

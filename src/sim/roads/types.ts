@@ -53,6 +53,9 @@ export interface RoadEdge {
   elevated: boolean;
   /** Height of the bridge in the middle (m); 0 on flat roads. See bridgeHeight. */
   peak: number;
+  /** Flat road (m) at each end of a bridge before it starts to climb. See liftAt. */
+  flatStart: number;
+  flatEnd: number;
   /** Ids of the movements that start at the end of this edge. */
   movements: number[];
 }

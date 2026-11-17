@@ -39,8 +39,9 @@ describe('bridges', () => {
       expect(Math.abs(h - previous)).toBeLessThan(0.1);
       previous = h;
     }
-    // The car leans nose-up climbing and nose-down coming down.
-    expect(poseAt(route, start + 20, 10).pitch).toBeGreaterThan(0.01);
-    expect(poseAt(route, start + seg.length - 20, 10).pitch).toBeLessThan(-0.01);
+    // The car leans nose-up climbing and nose-down coming down (a flyover stays flat
+    // beside the highway before it climbs, see liftAt).
+    expect(poseAt(route, start + seg.flatStart + 20, 10).pitch).toBeGreaterThan(0.01);
+    expect(poseAt(route, start + seg.length - seg.flatEnd - 20, 10).pitch).toBeLessThan(-0.01);
   });
 });

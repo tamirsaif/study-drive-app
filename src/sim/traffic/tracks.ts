@@ -8,7 +8,7 @@ import {
   type Polyline,
   type Vec2,
 } from '../geometry';
-import { bridgeHeight } from '../roads/bridges';
+import { liftAt } from '../roads/bridges';
 
 /**
  * Tracks: the one-dimensional "rails" traffic drives on.
@@ -187,7 +187,7 @@ export class TrackTable {
       return { pos, dir, height: 0 };
     }
     const edge = at(this.city.graph.edges, t.edge);
-    const height = edge.elevated ? bridgeHeight(u, edge.length, edge.peak) : 0;
+    const height = liftAt(edge, u);
     const a = laneAt(edge.laneCenterlines, t.lane, u, edge.length);
     if (exitLane === t.lane) return { pos: a.pos, dir: a.dir, height };
     // Changing lanes: ease across in the middle half of the edge, as the player does.

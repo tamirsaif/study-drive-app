@@ -17,7 +17,7 @@ import {
   type Vec2,
 } from '../geometry';
 import type { ParkingSpot, TurnKind } from '../roads/types';
-import { bridgeHeight } from '../roads/bridges';
+import { liftAt } from '../roads/bridges';
 import { movementTime, type SpeedTable } from './speeds';
 
 /**
@@ -52,6 +52,9 @@ export interface RouteSegment {
   elevated: boolean;
   /** Height of that bridge in the middle (m); 0 when not elevated. */
   peak: number;
+  /** The bridge's flat road at each end (m), see liftAt. */
+  flatStart: number;
+  flatEnd: number;
 }
 
 /** Length of the curve from a parking spot to the road and back. */
@@ -145,7 +148,7 @@ export class Route {
     const seg = at(this.segments, i);
     if (!seg.elevated) return 0;
     // Bridges are always driven end to end, so `from`/`to` span the whole edge.
-    return bridgeHeight(seg.from + (s - at(this.starts, i)), seg.to, seg.peak);
+    return liftAt({ ...seg, length: seg.to }, seg.from + (s - at(this.starts, i)));
   }
 
   /** Normal-pace time from the start of the route to distance s. */
@@ -206,6 +209,8 @@ export function edgeSegment(
     turn: null,
     elevated: edge.elevated,
     peak: edge.peak,
+    flatStart: edge.flatStart,
+    flatEnd: edge.flatEnd,
   };
 }
 
@@ -226,6 +231,8 @@ export function movementSegment(city: City, speeds: SpeedTable, movementId: numb
     turn: m.turn,
     elevated: false,
     peak: 0,
+    flatStart: 0,
+    flatEnd: 0,
   };
 }
 
@@ -288,6 +295,8 @@ function lotSegment(
     turn,
     elevated: false,
     peak: 0,
+    flatStart: 0,
+    flatEnd: 0,
   };
 }
 
@@ -335,5 +344,7 @@ function pullSegment(
     turn: kind === 'pullOut' ? 'left' : 'right',
     elevated: false,
     peak: 0,
+    flatStart: 0,
+    flatEnd: 0,
   };
 }

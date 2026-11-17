@@ -64,6 +64,8 @@ export class DriveLoop {
       turn: null,
       elevated: false,
       peak: 0,
+      flatStart: 0,
+      flatEnd: 0,
     });
 
     const n = Math.ceil(this.length / STEP);

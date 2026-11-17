@@ -391,6 +391,13 @@ Scenery is placed by the simulation (`src/sim/city/scenery/`, tested in `tests/s
 - **Parking straight.** The heading smoothing used to reach back into the pull-in curve, leaving parked cars about 6.6° crooked. Now it shrinks near either end of the route, and pull-ins end with a short straight piece.
 - **Measured** (dev build, Apple M5, Bayside, night, light traffic, a whole 25-minute trip): at most 145 draw calls, 392k triangles on average, and a peak of 504k on a few frames downtown and on the bridge approach (it was about 485k before). That's just over the 500k budget; the new parts add about 15–20k (ramp decks 8k, billboards 3k, traffic wheels 2k, stadium 1k).
 
+### Ramps, bridge slope and building detail (November 2026)
+
+- **No more driving through flyovers.** A flyover used to start climbing as soon as it left the highway, while it still overlapped the right lane, so cars drove through its rising deck. Now it stays at road level until its deck is clear of the lanes (`flatStart` / `flatEnd` on each edge, set by `setFlyoverFlats` in `highway.ts`, height from `liftAt` in `bridges.ts`), climbs beside the highway, and only crosses once a van fits underneath. `tests/sim/flyovers.test.ts` now checks the whole deck and its walls against every lane and turn, not just the ramp's middle line.
+- **Proper flyover structure.** A thicker deck (1.5 m), a low concrete wall on each side with a kerb at its foot and a pale cap, and hammerhead piers. Walls are left out only where the ramp is still at road level beside other lanes. All in one draw call, about 12k triangles for Bayside's 18 flyovers (about 3k more than before).
+- **Smooth bridge slopes.** On the Skyline Bridge and the flyovers, each lane dash used to lie flat, so the dashes stepped down the slope like stairs, and each 4 m piece of road was shaded on its own. Dashes now follow the slope, and the road surface gets smooth normals.
+- **Building detail, all in the shader** (`buildingMaterial.ts`, no new triangles or textures): lap siding on houses, brick on apartments, stone panels on shops and offices, cladding lines on towers; window frames, sills, glazing bars and some curtains; rain streaks under sills, grime near the street and soft patches; and glass that mirrors the current sky, more strongly at a glancing angle. Fine detail fades with distance so nothing shimmers. At night the reflection is turned down so the lit rooms lead.
+
 ## Build phases
 
 Ten phases, each ending in something you can run and see. Each phase is one or a few Claude Code sessions plus your review.

@@ -17,7 +17,7 @@ import {
   type Vec2,
 } from '../sim/geometry';
 import { LOT_SPOT_DEPTH, LOT_SPOT_WIDTH } from '../sim/roads/parking';
-import { bridgeHeight } from '../sim/roads/bridges';
+import { liftAt, RAMP_DECK } from '../sim/roads/bridges';
 import { halfWidth, LANE_WIDTH, SIDEWALK_WIDTH } from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
 import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
@@ -63,7 +63,7 @@ const LOT_COLORS: Record<Exclude<BlockUse, 'landmark'> | LandmarkKind, string> =
 };
 
 /** Heights (m) of the layers, small steps apart so surfaces never flicker. */
-const Y = { ground: 0, patch: 0.015, road: 0.02, turn: 0.025, marking: 0.04 } as const;
+const Y = { ground: 0, patch: 0.015, road: 0.02, turn: 0.025, ramp: 0.03, marking: 0.04 } as const;
 const SIDEWALK_HEIGHT = 0.15;
 const LOT_SURFACE = 0.02;
 const BUILDING_BASE = SIDEWALK_HEIGHT + LOT_SURFACE;
@@ -185,6 +185,7 @@ export function buildCityMesh(city: City): CityMesh {
 class FlatMesh {
   private readonly positions: number[] = [];
   private readonly colors: number[] = [];
+  private readonly normals: number[] = [];
   private readonly color = new THREE.Color();
 
   /**
@@ -211,18 +212,23 @@ class FlatMesh {
       );
     }
     const h = (i: number): number => y + (lift ? lift(along[i] ?? 0) : 0);
+    // Each point gets the slope of the road there, so light flows smoothly over a
+    // bridge instead of showing a band at every piece.
+    const n = line.map((_, i) => slopeNormal(line, along, i, lift));
     for (let i = 1; i < left.length; i++) {
       const a = left[i - 1];
       const b = left[i];
       const c = right[i];
       const d = right[i - 1];
-      if (!a || !b || !c || !d) continue;
-      this.vertex(a, h(i - 1));
-      this.vertex(d, h(i - 1));
-      this.vertex(c, h(i));
-      this.vertex(a, h(i - 1));
-      this.vertex(c, h(i));
-      this.vertex(b, h(i));
+      const n0 = n[i - 1];
+      const n1 = n[i];
+      if (!a || !b || !c || !d || !n0 || !n1) continue;
+      this.vertex(a, h(i - 1), n0);
+      this.vertex(d, h(i - 1), n0);
+      this.vertex(c, h(i), n1);
+      this.vertex(a, h(i - 1), n0);
+      this.vertex(c, h(i), n1);
+      this.vertex(b, h(i), n1);
     }
   }
 
@@ -233,25 +239,51 @@ class FlatMesh {
     const b = { x: r.maxX, y: r.maxY };
     const c = { x: r.maxX, y: r.minY };
     const d = { x: r.minX, y: r.minY };
-    for (const p of [a, d, c, a, c, b]) this.vertex(p, y);
+    for (const p of [a, d, c, a, c, b]) this.vertex(p, y, UP);
   }
 
-  private vertex(p: { x: number; y: number }, height: number): void {
+  private vertex(p: { x: number; y: number }, height: number, normal: Normal): void {
     this.positions.push(...toWorld(p, height));
     this.colors.push(this.color.r, this.color.g, this.color.b);
+    this.normals.push(...normal);
   }
 
   build(): THREE.Mesh {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
-    geometry.computeVertexNormals();
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(this.normals, 3));
     // Bridge decks are seen from below too, so draw both sides.
     return new THREE.Mesh(
       geometry,
       new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
     );
   }
+}
+
+type Normal = [number, number, number];
+const UP: Normal = [0, 1, 0];
+
+/**
+ * The upward direction of a road surface at point i of `line` (in 3D world terms),
+ * tilted back by the slope of `lift` there. Straight up on flat roads.
+ */
+function slopeNormal(
+  line: Polyline,
+  along: number[],
+  i: number,
+  lift?: (d: number) => number,
+): Normal {
+  if (!lift) return UP;
+  const d = along[i] ?? 0;
+  const slope = (lift(d + 0.5) - lift(d - 0.5)) / 1;
+  const a = line[Math.max(0, i - 1)] as Vec2;
+  const b = line[Math.min(line.length - 1, i + 1)] as Vec2;
+  const len = distance(a, b) || 1;
+  // Map (x, y) becomes world (x, −z); the normal leans against the way the road climbs.
+  const n = new THREE.Vector3((-slope * (b.x - a.x)) / len, 1, (slope * (b.y - a.y)) / len);
+  n.normalize();
+  return [n.x, n.y, n.z];
 }
 
 /**
@@ -291,7 +323,8 @@ function roadSurfaces(city: City): THREE.Mesh {
     // A bridge's height only follows the line's points, so give it plenty of them.
     const line = lift ? densify(edge.centerline) : edge.centerline;
     if (edge.type === 'ramp') {
-      mesh.ribbon(line, -hw, hw, Y.road, ROAD_COLORS.ramp, lift);
+      // Ramps sit a hair above the highway they split from, so the two never flicker.
+      mesh.ribbon(line, -hw, hw, Y.ramp, ROAD_COLORS.ramp, lift);
     } else {
       mesh.ribbon(line, 0, hw, Y.road, ROAD_COLORS[edge.type], lift);
     }
@@ -307,7 +340,7 @@ function roadSurfaces(city: City): THREE.Mesh {
 
 /** A bridge's height along its length, or undefined for a flat road. */
 function liftOf(edge: City['graph']['edges'][number]): ((d: number) => number) | undefined {
-  return edge.elevated ? (d) => bridgeHeight(d, edge.length, edge.peak) : undefined;
+  return edge.elevated ? (d) => liftAt(edge, d) : undefined;
 }
 
 /**
@@ -382,10 +415,20 @@ function dashes(
 ): void {
   const total = polylineLength(line);
   for (let s = DASH_GAP / 2; s + DASH < total; s += DASH + DASH_GAP) {
-    const piece = slicePolyline(line, s, s + DASH);
-    // Each dash is short, so on a bridge it sits at the height of where it starts.
-    const y = Y.marking + (lift ? lift(s + DASH / 2) : 0);
-    mesh.ribbon(piece, offset - MARK_HALF_WIDTH, offset + MARK_HALF_WIDTH, y, color);
+    // On a bridge each dash follows the slope (one end higher than the other), so it
+    // lies on the road instead of stepping down like a stair.
+    const piece = lift
+      ? densify(slicePolyline(line, s, s + DASH), 1)
+      : slicePolyline(line, s, s + DASH);
+    const dashLift = lift ? (d: number): number => lift(s + d) : undefined;
+    mesh.ribbon(
+      piece,
+      offset - MARK_HALF_WIDTH,
+      offset + MARK_HALF_WIDTH,
+      Y.marking,
+      color,
+      dashLift,
+    );
   }
 }
 
@@ -611,64 +654,173 @@ function gableGeometry(): THREE.BufferGeometry {
   return geometry;
 }
 
-/** How a ramp bridge is built (m). */
-const RAMP_LEDGE = 0.45;
-const RAMP_DECK_DEPTH = 1.1;
-const RAMP_BARRIER = 0.9;
-const RAMP_CONCRETE = '#a9a7a0';
-const RAMP_UNDERSIDE = '#5b5e66';
+/** Colours of a ramp bridge's concrete: lit faces, the wall's cap, and the shaded underside. */
+const RAMP_CONCRETE = '#b0ada4';
+const RAMP_CAP = '#c8c5bb';
+const RAMP_INNER = '#9c998f';
+const RAMP_UNDERSIDE = '#4f5259';
+/** The wall: a kerb at its foot, then a slimmer upper part with a flat cap (m). */
+const WALL_KERB = 0.3;
+const WALL_KERB_STEP = 0.12;
 /** A pier must stand this far (m) from the edge of any other road, so no car hits it. */
 const PIER_ROAD_GAP = 1.5;
+/** Above this height (m) a ramp is over the traffic, not beside it: walls always stand. */
+const WALL_ALWAYS_ABOVE = 2.5;
+/** Where a wall is checked for other roads (m); runs shorter than this are left out. */
+const WALL_STEP = 1;
+const MIN_WALL_RUN = 4;
 
 /**
- * The solid parts of every ramp bridge: a thick concrete deck with a ledge and crash
- * barriers along both sides, and sturdy piers with a cap beam, standing only where
- * they're clear of every road underneath (a span simply reaches over the highway).
+ * The solid parts of every ramp bridge: a thick concrete deck, a low concrete wall
+ * along both edges, and sturdy piers with a cap beam, standing only where they're
+ * clear of every road underneath (a span simply reaches over the highway).
+ * Where a ramp is still at road level beside other lanes (as it splits off the
+ * highway, or near a junction), the wall is left out, so no car drives through it.
  * All in one mesh, one draw call.
  */
 function rampBridges(city: City): THREE.Mesh {
   const solid = new SolidBuilder();
-  const { edges } = city.graph;
+  const { edges, movements } = city.graph;
+  const others = [
+    ...edges.map((e) => ({ id: e.id, line: e.centerline, half: halfWidth(e.type) })),
+    ...movements.map((m) => ({ id: -1, line: m.path, half: LANE_WIDTH / 2 + 0.3 })),
+  ];
   for (const edge of edges) {
     if (!edge.elevated || edge.type !== 'ramp') continue;
-    const line = edge.centerline;
-    const top = (d: number): number => bridgeHeight(d, edge.length, edge.peak) + Y.road;
+    const line = densify(edge.centerline, WALL_STEP);
+    const len = polylineLength(line);
+    const lift = (d: number): number => liftAt(edge, d * (edge.length / len));
+    const top = (d: number): number => lift(d) + Y.road;
     const half = halfWidth(edge.type);
-    const outer = half + RAMP_LEDGE;
-    for (const side of [-1, 1]) {
-      // The barrier's outer face carries straight on down as the deck's side.
-      solid.wall(
-        line,
-        side * outer,
-        (d) => top(d) - RAMP_DECK_DEPTH,
-        (d) => top(d) + RAMP_BARRIER,
-        RAMP_CONCRETE,
-      );
-      solid.wall(line, side * half, top, (d) => top(d) + RAMP_BARRIER, RAMP_CONCRETE);
-      solid.ribbon(line, side * half, side * outer, (d) => top(d) + RAMP_BARRIER, RAMP_CONCRETE);
-    }
-    solid.ribbon(line, -outer, outer, (d) => top(d) - RAMP_DECK_DEPTH, RAMP_UNDERSIDE);
+    const outer = half + RAMP_DECK.ledge;
+    // Only roads near this ramp can get in the way of its walls.
+    const box = boundsOf(line, outer + 20);
+    const near = others.filter((o) => o.id !== edge.id && o.line.some((p) => insideBounds(p, box)));
 
-    const others = edges.filter((e) => e.id !== edge.id && e.twin !== edge.id);
-    for (let d = PILLAR_SPACING; d < edge.length - PILLAR_SPACING / 2; d += PILLAR_SPACING) {
-      const under = top(d) - RAMP_DECK_DEPTH;
+    // Where each side gets its low wall: everywhere except right beside another
+    // road's lanes while the ramp is still low (as it splits off, or near a junction).
+    const walls = [-1, 1].map((side) => {
+      const wallAt = (d: number): boolean => {
+        if (lift(d) >= WALL_ALWAYS_ABOVE) return true;
+        const { pos, dir } = pointAlong(line, d);
+        const p = add(pos, scale({ x: dir.y, y: -dir.x }, side * (outer - 0.2)));
+        return near.every((o) => distanceToPolyline(p, o.line) > o.half + 0.4);
+      };
+      return runs(len, wallAt).filter(([from, to]) => to - from >= MIN_WALL_RUN);
+    });
+    walls.forEach((list, k) => {
+      for (const [from, to] of list) {
+        const side = k === 0 ? -1 : 1;
+        lowWall(solid, slicePolyline(line, from, to), side, half, outer, (d) => top(d + from));
+      }
+    });
+
+    // The deck's underside wherever it has left the ground, and its outer faces where
+    // no wall carries them (a wall's outer face reaches down past the deck itself).
+    const lifted = (d: number): boolean => lift(d) > 0.05;
+    const deckFace = (piece: Polyline, from: number, offset: number): void => {
+      const h = (d: number): number => top(d + from);
+      solid.wall(piece, offset, (d) => h(d) - RAMP_DECK.depth, h, RAMP_CONCRETE);
+    };
+    for (const [from, to] of runs(len, lifted)) {
+      const under = (d: number): number => top(d + from) - RAMP_DECK.depth;
+      solid.ribbon(slicePolyline(line, from, to), -outer, outer, under, RAMP_UNDERSIDE);
+    }
+    walls.forEach((list, k) => {
+      const bare = (d: number): boolean => lifted(d) && !list.some(([a, b]) => d >= a && d <= b);
+      for (const [from, to] of runs(len, bare)) {
+        deckFace(slicePolyline(line, from, to), from, (k === 0 ? -1 : 1) * outer);
+      }
+    });
+
+    for (let d = PILLAR_SPACING; d < len - PILLAR_SPACING / 2; d += PILLAR_SPACING) {
+      const under = top(d) - RAMP_DECK.depth;
       if (under < 1.2) continue;
       const { pos, dir } = pointAlong(line, d);
       // A pier is as wide as the deck; keep the whole of it clear of other roads.
-      const clear = others.every(
-        (o) => distanceToPolyline(pos, o.centerline) > halfWidth(o.type) + outer + PIER_ROAD_GAP,
+      const clear = edges.every(
+        (o) =>
+          o.id === edge.id ||
+          o.twin === edge.id ||
+          distanceToPolyline(pos, o.centerline) > halfWidth(o.type) + outer + PIER_ROAD_GAP,
       );
       if (!clear) continue;
       const heading = Math.atan2(dir.y, dir.x);
-      solid.box(pos, 0, under, 1.4, outer * 1.2, heading, RAMP_CONCRETE);
-      // The cap beam the deck rests on.
-      solid.box(pos, under - 0.7, under, 2, outer * 2, heading, RAMP_CONCRETE);
+      solid.box(pos, 0, under, 1.4, outer * 1.1, heading, RAMP_CONCRETE);
+      // The cap beam the deck rests on, wider than the pier like a hammerhead.
+      solid.box(pos, under - 0.8, under, 1.9, outer * 2 - 0.2, heading, RAMP_CONCRETE);
     }
   }
-  const mesh = solid.build(new THREE.MeshLambertMaterial({ vertexColors: true }));
+  // Walls on the left and right of a ramp face opposite ways; drawing both sides of
+  // every face keeps them all lit the right way round.
+  const mesh = solid.build(
+    new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+  );
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+/**
+ * A low concrete wall along one edge of a ramp bridge (side −1 left, +1 right): a
+ * kerb at the road's edge, a slimmer wall above it with a pale cap, and an outer face
+ * that carries on down as the side of the deck. Closed at both ends.
+ */
+function lowWall(
+  solid: SolidBuilder,
+  line: Polyline,
+  side: number,
+  half: number,
+  outer: number,
+  top: (d: number) => number,
+): void {
+  const kerbTop = (d: number): number => top(d) + WALL_KERB;
+  const wallTop = (d: number): number => top(d) + RAMP_DECK.wall;
+  const step = half + WALL_KERB_STEP;
+  solid.wall(line, side * half, top, kerbTop, RAMP_INNER);
+  solid.ribbon(line, side * half, side * step, kerbTop, RAMP_INNER);
+  solid.wall(line, side * step, kerbTop, wallTop, RAMP_INNER);
+  solid.ribbon(line, side * step, side * outer, wallTop, RAMP_CAP);
+  // The outer face carries on down as the side of the deck.
+  solid.wall(line, side * outer, (d) => top(d) - RAMP_DECK.depth, wallTop, RAMP_CONCRETE);
+  // An end panel, so the wall isn't paper-thin seen end on.
+  const len = polylineLength(line);
+  for (const d of [0, len]) {
+    const { pos, dir } = pointAlong(line, d);
+    const across = (offset: number): Vec2 => add(pos, scale({ x: dir.y, y: -dir.x }, offset));
+    const end = [across(side * half), across(side * outer)];
+    solid.wall(end, 0, top(d), wallTop(d), RAMP_CONCRETE);
+  }
+}
+
+/** The stretches of [0, len] (sampled every WALL_STEP m) where `keep` holds. */
+function runs(len: number, keep: (d: number) => boolean): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let start: number | null = null;
+  for (let d = 0; d <= len; d += WALL_STEP) {
+    if (keep(d)) start ??= d;
+    else if (start !== null) {
+      out.push([start, d - WALL_STEP]);
+      start = null;
+    }
+  }
+  if (start !== null) out.push([start, len]);
+  return out.filter(([a, b]) => b > a);
+}
+
+function boundsOf(line: Polyline, margin: number): Rect {
+  const xs = line.map((p) => p.x);
+  const ys = line.map((p) => p.y);
+  return {
+    minX: Math.min(...xs) - margin,
+    maxX: Math.max(...xs) + margin,
+    minY: Math.min(...ys) - margin,
+    maxY: Math.max(...ys) + margin,
+  };
+}
+
+function insideBounds(p: Vec2, r: Rect): boolean {
+  return p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY;
 }
 
 /** Shortest distance from p to a polyline. */

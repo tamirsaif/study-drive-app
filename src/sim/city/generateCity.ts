@@ -1,6 +1,6 @@
 import { at, vec, type Polyline, type Rect } from '../geometry';
 import { GraphBuilder } from '../roads/graphBuilder';
-import { addHighway, type Interchange } from '../roads/highway';
+import { addHighway, setFlyoverFlats, type Interchange } from '../roads/highway';
 import { buildParking } from '../roads/parking';
 import { addNodeMovements, makeMovement } from '../roads/turns';
 import type { ParkingLot, ParkingSpot, RoadGraph } from '../roads/types';
@@ -103,6 +103,7 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
 
   const highway = addHighway(builder, layout, latticeNodes, config, rng.fork('highway'));
   const graph = builder.finish();
+  setFlyoverFlats(graph, highway.ring);
 
   for (const node of graph.nodes) {
     if (node.kind !== 'merge' && node.kind !== 'diverge') addNodeMovements(graph, node.id);

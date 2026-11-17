@@ -10,6 +10,19 @@ export const BRIDGE_HEIGHT = 6;
 const RISE_LENGTH = 45;
 
 /**
+ * How a ramp bridge is built, shared by the simulation (so tests can check that no car
+ * drives through one) and the renderer (which draws it). Meters.
+ */
+export const RAMP_DECK = {
+  /** The deck sticks out this far past the ramp's road surface on each side. */
+  ledge: 0.55,
+  /** From the road surface down to the underside of the deck. */
+  depth: 1.5,
+  /** The low concrete wall along each edge, above the road surface. */
+  wall: 1.05,
+};
+
+/**
  * Height at `d` meters along a bridge that is `length` meters long. A smoothstep at each
  * end gives zero slope where it meets the flat road, so there's no jolt.
  *
@@ -21,4 +34,26 @@ export function bridgeHeight(d: number, length: number, peak = BRIDGE_HEIGHT): n
   const fromEnd = Math.min(d, length - d);
   const t = Math.min(1, Math.max(0, fromEnd / Math.min(rise, length / 2)));
   return peak * t * t * (3 - 2 * t);
+}
+
+/** What a road needs to say how high it is: a bridge, with flat stretches at its ends. */
+export interface Lift {
+  elevated: boolean;
+  length: number;
+  peak: number;
+  /**
+   * Flat road (m) before the climb starts and after it ends. A flyover ramp stays at
+   * road level while it is still beside the highway's lanes, so it never rises
+   * through a car driving there.
+   */
+  flatStart: number;
+  flatEnd: number;
+}
+
+/** Height of the road surface `d` meters along a road (0 unless it is a bridge). */
+export function liftAt(road: Lift, d: number): number {
+  if (!road.elevated) return 0;
+  const span = road.length - road.flatStart - road.flatEnd;
+  if (span <= 0) return 0;
+  return bridgeHeight(d - road.flatStart, span, road.peak);
 }

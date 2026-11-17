@@ -29,6 +29,7 @@ import { TrafficView } from './traffic';
 import { TrafficLightsView } from './trafficLights';
 import { environmentFor, type Environment } from './weather';
 import { WindshieldView } from './windshield';
+import { setBuildingSky } from './buildingMaterial';
 
 /** High-DPI screens would otherwise render up to 4× the pixels (see performance budget). */
 const MAX_PIXEL_RATIO = 1.5;
@@ -354,6 +355,8 @@ export class SceneRenderer {
     this.sun.castShadow = env.shadows;
     this.city.setWet(env.wet);
     this.city.setSky(p.skyHorizon, p.sunColor, sunDirection(p));
+    // Window glass mirrors the sky.
+    setBuildingSky(p.skyTop, p.skyHorizon);
     this.rain.setAmount(env.rain, this.ambientBrightness());
     // Don't draw what the fog hides anyway; the sky dome shrinks to stay in range.
     const camera = this.view.camera;

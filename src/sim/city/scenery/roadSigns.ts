@@ -12,7 +12,7 @@ import {
   sub,
   type Vec2,
 } from '../../geometry';
-import { bridgeHeight } from '../../roads/bridges';
+import { liftAt } from '../../roads/bridges';
 import type { Interchange } from '../../roads/highway';
 import { halfWidth, LANE_WIDTH, PROFILES } from '../../roads/profiles';
 import type { RoadEdge, RoadGraph } from '../../roads/types';
@@ -157,7 +157,7 @@ function speedSign(edge: RoadEdge, s: number): RoadSign {
     heading: headingOf(scale(dir, -1)),
     lines: [String(Math.round(edge.speedLimit * 3.6))],
     span: 0,
-    base: edge.elevated ? bridgeHeight(s, edge.length, edge.peak) : 0,
+    base: liftAt(edge, s),
   };
 }
 

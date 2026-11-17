@@ -70,7 +70,7 @@ describe('tracks', () => {
   it('tilts cars nose-down on the way down a flyover ramp', () => {
     const ramp = city.graph.edges.find((e) => e.type === 'ramp' && e.elevated)!;
     const id = table.laneTrack(ramp.id, 0);
-    expect(table.pose(id, 20, 0).pitch).toBeGreaterThan(0.02);
-    expect(table.pose(id, ramp.length - 20, 0).pitch).toBeLessThan(-0.02);
+    expect(table.pose(id, ramp.flatStart + 20, 0).pitch).toBeGreaterThan(0.02);
+    expect(table.pose(id, ramp.length - ramp.flatEnd - 20, 0).pitch).toBeLessThan(-0.02);
   });
 });

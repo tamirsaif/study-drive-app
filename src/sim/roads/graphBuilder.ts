@@ -75,6 +75,8 @@ export class GraphBuilder {
       length: 0,
       elevated,
       peak: elevated ? peak : 0,
+      flatStart: 0,
+      flatEnd: 0,
       movements: [],
     });
     this.rawLines.push(line);
