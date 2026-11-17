@@ -69,13 +69,26 @@ function clashes(city: City): string[] {
     const junctions = [fly.from, fly.to]
       .filter((n) => at(nodes, n).kind === 'rampJunction')
       .map((n) => at(nodes, n).pos);
+    // Only lanes passing near this flyover can touch it (keeps the test quick).
+    const xs = fly.centerline.map((p) => p.x);
+    const ys = fly.centerline.map((p) => p.y);
+    const [minX, maxX] = [Math.min(...xs) - reach, Math.max(...xs) + reach];
+    const [minY, maxY] = [Math.min(...ys) - reach, Math.max(...ys) + reach];
+    const nearby = lanes
+      .filter((lane) => lane.edge !== fly.id)
+      .map((lane) => ({
+        ...lane,
+        samples: lane.samples.filter(
+          (q) => q.pos.x >= minX && q.pos.x <= maxX && q.pos.y >= minY && q.pos.y <= maxY,
+        ),
+      }))
+      .filter((lane) => lane.samples.length > 0);
     for (const p of along(fly.centerline, 1, (d) => liftAt(fly, d))) {
       if (p.height < AT_GRADE) continue;
       if (junctions.some((end) => distance(end, p.pos) < NEAR_JUNCTION)) continue;
       const bottom = p.height - RAMP_DECK.depth;
       const top = p.height + RAMP_DECK.wall;
-      for (const lane of lanes) {
-        if (lane.edge === fly.id) continue;
+      for (const lane of nearby) {
         const hit = lane.samples.find(
           (q) =>
             distance(p.pos, q.pos) < reach &&
