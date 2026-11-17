@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { baysideCity } from '../../src/sim/city/presets/bayside';
 import type { City } from '../../src/sim/city/generateCity';
 import { angleDiff, at, fromHeading, type Vec2 } from '../../src/sim/geometry';
+import { distanceToPaths } from '../../src/sim/city/parkPaths';
 import { buildSidewalks, ringPoint, sidesOf } from '../../src/sim/pedestrians/network';
 import { MAX_WALKERS, PedestrianWorld, type Walker } from '../../src/sim/pedestrians/walkers';
 import { SIDEWALK_WIDTH } from '../../src/sim/roads/profiles';
@@ -42,6 +43,8 @@ interface Watch {
   maxActive: number;
   crossings: number;
   sidewalkErrors: string[];
+  /** People seen on park paths. */
+  inParks: number;
   touches: string[];
   greenCrossings: string[];
 }
@@ -62,6 +65,7 @@ function watchTrip(city: City, seed: number, minutes: number): Watch {
     maxActive: 0,
     crossings: 0,
     sidewalkErrors: [],
+    inParks: 0,
     touches: [],
     greenCrossings: [],
   };
@@ -124,6 +128,14 @@ function checkWalker(
     if (Math.abs(along) > 1.6 && w.height < 0.1) {
       watch.sidewalkErrors.push(`walker ${w.id} off the zebra at ${t.toFixed(1)}`);
     }
+    return;
+  }
+  // In a park: on its paths (or still on the sidewalk, turning in or out).
+  if (w.park >= 0) {
+    const park = at(people.network.parks, w.park);
+    watch.inParks++;
+    if (onSidewalk(city, w.pos) || distanceToPaths(park, w.pos) <= park.width / 2 + 0.05) return;
+    watch.sidewalkErrors.push(`walker ${w.id} (${w.legKind}) off the park path at ${t.toFixed(1)}`);
     return;
   }
   if (!onSidewalk(city, w.pos)) {

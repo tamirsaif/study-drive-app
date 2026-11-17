@@ -3,6 +3,7 @@ import { formatClock } from '../lib/format';
 import type { City } from '../sim/city/generateCity';
 import { angleDiff, type Polyline, type Rect } from '../sim/geometry';
 import type { Route } from '../sim/routing/route';
+import { satelliteFor } from '../state/satellite';
 import { SCREEN_SIZE } from './carInterior';
 
 /**
@@ -12,6 +13,10 @@ import { SCREEN_SIZE } from './carInterior';
  * It's a 2D canvas used as a texture on the car's big centre screen. The city's roads
  * are drawn once into a large off-screen picture; each redraw only copies the part
  * around the car, moved and rotated (about 4× cheaper than tracing every road again).
+ *
+ * Once the 3D engine has photographed the city from above (state/satellite.ts), that
+ * satellite picture is used instead of the plain roads, a little dimmed so the route
+ * and the timer stand out.
  *
  * Redrawn 30 times a second, so the map glides round in turns instead of stepping.
  * The map also turns a moment behind the car, the way real navigation screens do,
@@ -38,6 +43,10 @@ const COLORS = {
   car: '#ffffff',
   text: '#f2f5f9',
   band: 'rgba(10, 14, 20, 0.75)',
+  /** Round the satellite picture (open sea), its dimming, and the route's outline. */
+  sea: '#22394b',
+  dim: 'rgba(8, 12, 20, 0.22)',
+  casing: 'rgba(6, 10, 16, 0.9)',
 };
 
 export class GpsScreen {
@@ -51,8 +60,10 @@ export class GpsScreen {
   private lastDraw = -Infinity;
   /** The heading the map is drawn at, easing toward the car's (radians). */
   private shownHeading: number | null = null;
+  private readonly city: City;
 
   constructor(city: City) {
+    this.city = city;
     this.canvas.width = WIDTH;
     this.canvas.height = HEIGHT;
     const ctx = this.canvas.getContext('2d');
@@ -95,9 +106,10 @@ export class GpsScreen {
     heading = this.shownHeading;
     const ctx = this.ctx;
     const car = route.sample(s).pos;
+    const photo = satelliteFor(this.city);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = COLORS.background;
+    ctx.fillStyle = photo ? COLORS.sea : COLORS.background;
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
     // World → screen: car at the lower middle, its heading pointing up the screen.
@@ -110,10 +122,19 @@ export class GpsScreen {
     ctx.lineJoin = 'round';
     // The road picture is north up with y down; place it in world meters.
     ctx.save();
-    const area = this.roadsArea;
-    ctx.transform(1 / ROADS_SCALE, 0, 0, -1 / ROADS_SCALE, area.minX, area.maxY);
-    ctx.drawImage(this.roads, 0, 0);
+    const area = photo?.area ?? this.roadsArea;
+    const k = photo?.scale ?? ROADS_SCALE;
+    ctx.transform(1 / k, 0, 0, -1 / k, area.minX, area.maxY);
+    ctx.drawImage(photo?.canvas ?? this.roads, 0, 0);
     ctx.restore();
+    if (photo) {
+      // Dim the picture a touch (in screen space), so the route and car stand out.
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = COLORS.dim;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.restore();
+    }
 
     const ahead = new Path2D();
     const end = Math.min(route.length, s + ROUTE_AHEAD);
@@ -124,6 +145,11 @@ export class GpsScreen {
     }
     const last = route.sample(end).pos;
     ahead.lineTo(last.x, last.y);
+    if (photo) {
+      ctx.strokeStyle = COLORS.casing;
+      ctx.lineWidth = 11;
+      ctx.stroke(ahead);
+    }
     ctx.strokeStyle = finalLeg ? COLORS.final : COLORS.wander;
     ctx.lineWidth = 7;
     ctx.stroke(ahead);

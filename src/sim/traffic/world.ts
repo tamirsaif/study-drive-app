@@ -207,6 +207,8 @@ export class TrafficWorld implements CrossingGate {
   private readonly claimed = new Set<number>();
   /** The player's next turns that people may not start across (see guardCrossings). */
   private readonly guarded = new Set<number>();
+  /** Lights being turned green early for the player: node → the group asked for. */
+  private readonly preempted = new Map<number, 0 | 1>();
   private nextManage = 0;
   private filled = false;
   private suspended = false;
@@ -350,6 +352,7 @@ export class TrafficWorld implements CrossingGate {
     ahead.clear();
     claimed.clear();
     this.guarded.clear();
+    this.preempted.clear();
     const claimRange = Math.max(CLAIM_MIN, speed * CLAIM_TIME);
     const range = Math.max(LOOK_AHEAD, player.urgent ? ESCORT_RANGE : 0);
     for (let i = route.indexAt(d); i < route.segments.length; i++) {
@@ -367,7 +370,12 @@ export class TrafficWorld implements CrossingGate {
         const signal = this.signalAt.get(at(this.city.graph.movements, seg.ref).node);
         if (signal && guarding && end > d && route.nominalTimeBetween(d, start) <= PREEMPT_LEAD) {
           const group = signal.groupOf(at(this.city.graph.movements, seg.ref).fromEdge);
-          if (group !== -1) signal.request(group);
+          if (group !== -1) {
+            this.preempted.set(signal.plan.node, group);
+            // Never cut short the red that people already on a zebra are relying on:
+            // wait until they're across (cars wait for them anyway).
+            if (!this.peopleCrossingInto(signal, group)) signal.request(group);
+          }
         }
         if (player.urgent && start - d <= ESCORT_RANGE)
           ahead.add(this.tracks.movementTrack(seg.ref));
@@ -517,6 +525,8 @@ export class TrafficWorld implements CrossingGate {
   crossingClear(c: Crossing, seconds: number): boolean {
     const signal = this.signalAt.get(c.node);
     if (signal && signal.redTimeLeft(c.edge) < seconds) return false;
+    // A light turning green early for the player: its red can't be counted on.
+    if (signal && this.preempted.get(c.node) === signal.groupOf(c.edge)) return false;
     const movements = this.city.graph.movements;
     for (const m of c.movements) {
       if ((this.holders[m] ?? 0) > 0) return false;
@@ -544,6 +554,21 @@ export class TrafficWorld implements CrossingGate {
       }
     }
     return true;
+  }
+
+  /** Are people on a zebra across a street of `group` at this light (waiting for its red)? */
+  private peopleCrossingInto(signal: Signal, group: 0 | 1): boolean {
+    const people = this.people;
+    if (!people) return false;
+    for (const c of people.network.crossings) {
+      if (
+        c.node === signal.plan.node &&
+        signal.groupOf(c.edge) === group &&
+        people.crossingBusy(c.id)
+      )
+        return true;
+    }
+    return false;
   }
 
   /** Is any lane of this edge part of the player's road ahead (final minutes)? */

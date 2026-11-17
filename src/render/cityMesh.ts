@@ -32,6 +32,7 @@ import type { RoadType } from '../sim/roads/types';
 import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
 import { buildBillboards } from './billboards';
 import { buildStands } from './stands';
+import { buildParkPaths } from './parkPaths';
 import { buildCityProps } from './cityProps';
 import { buildLandmarks } from './landmarks';
 import { toWorld } from './coords';
@@ -49,7 +50,8 @@ const ROAD_COLORS: Record<RoadType, string> = {
   local: '#5b5e66',
   arterial: '#52555d',
   highway: '#4a4d55',
-  ramp: '#54575f',
+  // Same asphalt as the highway, so a ramp splitting off shows no patch.
+  ramp: '#4a4d55',
 };
 const BUILDING_COLORS: Record<District, string> = {
   downtown: '#a7b1c4',
@@ -146,6 +148,8 @@ export function buildCityMesh(city: City): CityMesh {
   group.add(billboards.group);
   const stands = buildStands(city.stands);
   group.add(stands.group);
+  const parkPaths = buildParkPaths(city.parks);
+  group.add(parkPaths.group);
 
   return {
     group,
@@ -155,6 +159,7 @@ export function buildCityMesh(city: City): CityMesh {
       landmarks.setNight(night);
       billboards.setNight(night);
       stands.setNight(night);
+      parkPaths.setNight(night);
       scenery?.setNight(night);
     },
     setSky(horizon, moon, moonDir) {
@@ -165,6 +170,7 @@ export function buildCityMesh(city: City): CityMesh {
       buildings.update(time);
       props.update(camera);
       stands.update(camera);
+      parkPaths.update(camera);
       scenery?.update(time, camera);
     },
     setWet(wet) {
@@ -173,10 +179,12 @@ export function buildCityMesh(city: City): CityMesh {
       roadMaterial.shininess = 30 + 50 * wet;
       groundMaterial.color.set(GROUND_COLOR).multiplyScalar(1 - 0.5 * WET_DARKEN * wet);
       props.setWet(wet);
+      parkPaths.setWet(wet);
     },
     dispose() {
       billboards.dispose();
       stands.dispose();
+      parkPaths.dispose();
       props.dispose();
       landmarks.dispose();
       scenery?.dispose();
@@ -327,7 +335,19 @@ function roadSurfaces(city: City): THREE.Mesh {
     );
   }
 
+  // The highway: one continuous surface round the whole ring (both directions and the
+  // middle). Its edges stop short at every on- and off-ramp, which used to leave strips
+  // of grass showing through the middle and the shoulders there.
+  mesh.ribbon(
+    city.highwayRing,
+    -halfWidth('highway'),
+    halfWidth('highway'),
+    Y.road,
+    ROAD_COLORS.highway,
+  );
+
   for (const edge of edges) {
+    if (edge.type === 'highway') continue;
     const hw = halfWidth(edge.type);
     const lift = liftOf(edge);
     // A bridge's height only follows the line's points, so give it plenty of them.
@@ -385,8 +405,24 @@ function laneMarkings(city: City): THREE.Mesh {
       mesh.ribbon(stop, inner, outer, Y.marking, '#eeeeea');
     }
   }
+  highwayLines(city, mesh);
   bayLines(city, mesh);
   return mesh.build();
+}
+
+/**
+ * The highway's solid lines: one each side of the middle barrier, all the way round,
+ * and one along the outer edge of the lanes, broken where ramps join or leave.
+ */
+function highwayLines(city: City, mesh: FlatMesh): void {
+  const inner = PROFILES.highway.medianHalf + 0.2;
+  mesh.ribbon(city.highwayRing, inner, inner + EDGE_LINE, Y.marking, '#e8c547');
+  mesh.ribbon(city.highwayRing, -inner - EDGE_LINE, -inner, Y.marking, '#e8c547');
+  for (const edge of city.graph.edges) {
+    if (edge.type !== 'highway') continue;
+    const outer = (edge.laneOffsets[0] ?? 0) + LANE_WIDTH / 2 + 0.05;
+    mesh.ribbon(edge.centerline, outer, outer + EDGE_LINE, Y.marking, '#eeeeea');
+  }
 }
 
 /** White lines between the bays of each car park, like real painted parking lines. */
@@ -672,6 +708,10 @@ const PIER_ROAD_GAP = 1.5;
 const WALL_ALWAYS_ABOVE = 2.5;
 /** Where a wall is checked for other roads (m); runs shorter than this are left out. */
 const WALL_STEP = 1;
+/** Width of a solid edge line (m). */
+const EDGE_LINE = 0.15;
+/** The concrete barrier down the middle of the highway: half its width and its height. */
+const BARRIER = { half: 0.3, top: 0.85 } as const;
 const MIN_WALL_RUN = 4;
 
 /**
@@ -722,11 +762,14 @@ function rampBridges(city: City): THREE.Mesh {
     // The deck's underside wherever it has left the ground, and its outer faces where
     // no wall carries them (a wall's outer face reaches down past the deck itself).
     const lifted = (d: number): boolean => lift(d) > 0.05;
+    // Nothing reaches below the ground: a deck's underside just under the road surface
+    // used to cast striped shadows up through it where the ramp starts to climb.
     const deckFace = (piece: Polyline, from: number, offset: number): void => {
       const h = (d: number): number => top(d + from);
-      solid.wall(piece, offset, (d) => h(d) - RAMP_DECK.depth, h, RAMP_CONCRETE);
+      solid.wall(piece, offset, (d) => Math.max(0, h(d) - RAMP_DECK.depth), h, RAMP_CONCRETE);
     };
-    for (const [from, to] of runs(len, lifted)) {
+    const clearOfGround = (d: number): boolean => top(d) - RAMP_DECK.depth > 0.05;
+    for (const [from, to] of runs(len, clearOfGround)) {
       const under = (d: number): number => top(d + from) - RAMP_DECK.depth;
       solid.ribbon(slicePolyline(line, from, to), -outer, outer, under, RAMP_UNDERSIDE);
     }
@@ -755,6 +798,7 @@ function rampBridges(city: City): THREE.Mesh {
       solid.box(pos, under - 0.8, under, 1.9, outer * 2 - 0.2, heading, RAMP_CONCRETE);
     }
   }
+  medianBarrier(solid, city.highwayRing);
   // Walls on the left and right of a ramp face opposite ways; drawing both sides of
   // every face keeps them all lit the right way round.
   const mesh = solid.build(
@@ -763,6 +807,16 @@ function rampBridges(city: City): THREE.Mesh {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+/**
+ * A concrete barrier down the middle of the highway, all the way round: two faces and
+ * a pale cap (kept simple: it runs for kilometres). The highway's lamps stand on it.
+ */
+function medianBarrier(solid: SolidBuilder, ring: Polyline): void {
+  const { half, top } = BARRIER;
+  for (const side of [-1, 1]) solid.wall(ring, side * half, Y.road, Y.road + top, RAMP_CONCRETE);
+  solid.ribbon(ring, -half, half, Y.road + top, RAMP_CAP);
 }
 
 /**
@@ -786,7 +840,13 @@ function lowWall(
   solid.wall(line, side * step, kerbTop, wallTop, RAMP_INNER);
   solid.ribbon(line, side * step, side * outer, wallTop, RAMP_CAP);
   // The outer face carries on down as the side of the deck.
-  solid.wall(line, side * outer, (d) => top(d) - RAMP_DECK.depth, wallTop, RAMP_CONCRETE);
+  solid.wall(
+    line,
+    side * outer,
+    (d) => Math.max(0, top(d) - RAMP_DECK.depth),
+    wallTop,
+    RAMP_CONCRETE,
+  );
   // An end panel, so the wall isn't paper-thin seen end on.
   const len = polylineLength(line);
   for (const d of [0, len]) {

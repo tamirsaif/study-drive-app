@@ -13,6 +13,9 @@ export const SIDEWALK_WIDTH = 2.5;
 /** Height of the sidewalk (curb) above the road (m). */
 export const SIDEWALK_HEIGHT = 0.15;
 
+/** Top of a lot's paving (parks, plazas), a little above the sidewalk (m). */
+export const LOT_TOP = SIDEWALK_HEIGHT + 0.02;
+
 /** Car parks sit at road level (cars drive in), just above the road surface (m). */
 export const CAR_PARK_TOP = 0.03;
 

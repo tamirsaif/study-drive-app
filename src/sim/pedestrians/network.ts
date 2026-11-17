@@ -1,5 +1,6 @@
 import type { City } from '../city/generateCity';
 import type { Block } from '../city/districts';
+import type { Park } from '../city/parkPaths';
 import { at, dot, rightOf, type Rect, type Vec2 } from '../geometry';
 import { hasCrosswalk, zebraCenter } from '../roads/crosswalks';
 import { DRIVEWAY_WIDTH, halfWidth, SIDEWALK_WIDTH } from '../roads/profiles';
@@ -43,6 +44,16 @@ export interface Ring {
   driveway: { side: number; t0: number; t1: number } | null;
   /** The crossings that start from this ring, sorted by side then t. */
   crossings: RingCrossing[];
+  /** Ways into this block's park paths, sorted by side then t. */
+  entrances: RingEntrance[];
+}
+
+export interface RingEntrance {
+  /** Index into SidewalkNetwork.parks, and the path node at the sidewalk. */
+  park: number;
+  node: number;
+  side: number;
+  t: number;
 }
 
 export interface RingCrossing {
@@ -88,6 +99,8 @@ export interface SidewalkNetwork {
   crossingsOfMovement: number[][];
   /** Ring index of each block. */
   ringOfBlock: number[];
+  /** Footpaths through parks and plazas (the city's own list). */
+  parks: readonly Park[];
 }
 
 /** The four sides of a lot: start corner, direction, length, and outward normal. */
@@ -147,6 +160,7 @@ export function buildSidewalks(city: City): SidewalkNetwork {
       perimeter,
       driveway: null,
       crossings: [],
+      entrances: [],
     };
   });
 
@@ -228,7 +242,18 @@ export function buildSidewalks(city: City): SidewalkNetwork {
     });
   }
   for (const ring of rings) ring.crossings.sort((a, b) => a.side - b.side || a.t - b.t);
-  return { rings, crossings, crossingsOfMovement, ringOfBlock };
+
+  // Park paths that reach the sidewalk.
+  const parks = city.parks ?? [];
+  parks.forEach((park, p) => {
+    const ring = rings[ringOfBlock[park.blockId] ?? -1];
+    if (!ring) return;
+    park.nodes.forEach((node, n) => {
+      if (node.entrance) ring.entrances.push({ park: p, node: n, ...node.entrance });
+    });
+    ring.entrances.sort((a, b) => a.side - b.side || a.t - b.t);
+  });
+  return { rings, crossings, crossingsOfMovement, ringOfBlock, parks };
 }
 
 function densityOf(block: Block): number {

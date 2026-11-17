@@ -4,6 +4,7 @@ import type { ParkingSpot } from '../roads/types';
 import type { Rng } from '../rng';
 import type { Block } from './districts';
 import { onLandmark, type Landmark } from './landmarks';
+import { distanceToPaths, type Park } from './parkPaths';
 
 /**
  * Street furniture and life: trees, streetlights and parked cars. Placed here (not in
@@ -48,6 +49,8 @@ const STREET_TREE_SPACING = 14;
 /** Plazas: trees this far in from the lot edge, this far apart (m). */
 const PLAZA_TREE_INSET = 5;
 const PLAZA_TREE_SPACING = 12;
+/** Room between a path's edge and a tree trunk (m). */
+const PATH_TREE_GAP = 1.8;
 /** Streetlights along every block's sidewalk (m apart). */
 const LIGHT_SPACING = 32;
 /** Keep props this far from block corners, clear of crossings (m). */
@@ -63,6 +66,7 @@ export function buildProps(
   parking: readonly ParkingSpot[],
   rng: Rng,
   landmarks: readonly Landmark[] = [],
+  parks: readonly Park[] = [],
 ): Props {
   const trees: Tree[] = [];
   const lights: StreetLight[] = [];
@@ -84,6 +88,12 @@ export function buildProps(
     const pond = landmarks.find((l) => l.blockId === block.id && l.kind === 'pond');
     // A Ferris wheel stands in a little park of its own.
     const wheel = landmarks.find((l) => l.blockId === block.id && l.kind === 'wheel');
+    // Trees keep their trunks and low branches clear of the footpaths, lamps and benches.
+    const park = parks.find((p) => p.blockId === block.id);
+    const offPath = (pos: Vec2): boolean =>
+      !park ||
+      (distanceToPaths(park, pos) > park.width / 2 + PATH_TREE_GAP &&
+        [...park.lamps, ...park.benches].every((f) => distance(f.pos, pos) > 2.5));
     if (block.use === 'park' || pond || wheel) {
       // A loose grid with jitter and gaps reads as a natural park.
       const inset = 4;
@@ -100,6 +110,7 @@ export function buildProps(
           };
           if (pond && onLandmark(pond, pos, 4)) continue;
           if (wheel && onLandmark(wheel, pos, 10)) continue;
+          if (!offPath(pos)) continue;
           trees.push({ pos, height, radius: height * 0.32 });
         }
       }
@@ -110,6 +121,7 @@ export function buildProps(
       for (const side of sides(shrinkRect(lot, PLAZA_TREE_INSET))) {
         for (const { pos } of along(side, PLAZA_TREE_SPACING, PLAZA_TREE_SPACING / 2)) {
           const height = treeRng.range(6, 8);
+          if (!offPath(pos)) continue;
           trees.push({ pos, height, radius: height * 0.3 });
         }
       }

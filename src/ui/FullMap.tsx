@@ -22,7 +22,7 @@ export function FullMap({ session, onClose }: { session: Session; onClose: () =>
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    const map = new CityMap(session.city);
+    const map = new CityMap(session.city, { satellite: true });
     let view: MapView | null = null;
     let fitted: MapView | null = null;
     let drag: { x: number; y: number } | null = null;

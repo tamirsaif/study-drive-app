@@ -47,6 +47,11 @@ export class FreeCamera {
   } | null = null;
   private readonly dom: HTMLElement;
 
+  /** True while a fly-to is under way. */
+  get flying(): boolean {
+    return this.flight !== null;
+  }
+
   constructor(dom: HTMLElement) {
     this.dom = dom;
     window.addEventListener('keydown', this.onKeyDown);

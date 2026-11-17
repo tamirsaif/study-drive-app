@@ -147,7 +147,7 @@ function MiniMap() {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    const map = new CityMap(city);
+    const map = new CityMap(city, { satellite: true });
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = canvas.clientWidth * dpr;
     canvas.height = canvas.clientHeight * dpr;

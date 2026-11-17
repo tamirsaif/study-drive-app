@@ -1,6 +1,22 @@
 import type { City } from '../city/generateCity';
-import { angleDiff, at, distance, headingOf, type Vec2 } from '../geometry';
-import { CAR_PARK_TOP, SIDEWALK_HEIGHT, SIDEWALK_WIDTH } from '../roads/profiles';
+import type { Park, ParkKind } from '../city/parkPaths';
+import {
+  angleDiff,
+  at,
+  distance,
+  dot,
+  fromHeading,
+  headingOf,
+  normalize,
+  offsetPolyline,
+  pointAlong,
+  polylineLength,
+  rightOf,
+  slicePolyline,
+  sub,
+  type Vec2,
+} from '../geometry';
+import { CAR_PARK_TOP, LOT_TOP, SIDEWALK_HEIGHT, SIDEWALK_WIDTH } from '../roads/profiles';
 import type { Rng } from '../rng';
 import {
   ringPoint,
@@ -24,6 +40,10 @@ import {
  * wait for them (TrafficWorld checks `crossingBusy`), so nobody is ever driven into,
  * and since people only start when cars could stop gently, nobody brakes hard either.
  *
+ * Parks and plazas have footpaths (city/parkPaths.ts). People passing a way in may turn
+ * in, stroll the paths keeping right, stop now and then to look at the fountain, pond
+ * or wheel, and leave by one of the ways out. Plazas round a fountain draw a crowd.
+ *
  * Like the AI cars, people only exist within a few hundred meters of the player:
  * those left far behind are recycled and new ones appear out of sight.
  */
@@ -35,7 +55,8 @@ export interface CrossingGate {
 
 export type WalkerState = 'walk' | 'wait' | 'cross' | 'idle';
 
-type LegKind = 'side' | 'corner' | 'toCurb' | 'cross' | 'fromCurb' | 'back' | 'none';
+type LegKind =
+  'side' | 'corner' | 'toCurb' | 'cross' | 'fromCurb' | 'back' | 'enter' | 'path' | 'exit' | 'none';
 
 export interface Walker {
   readonly id: number;
@@ -77,7 +98,8 @@ export interface Walker {
   /** Side legs: t at the start and end, so t can be tracked while walking. */
   legT0: number;
   legT1: number;
-  /** What the side leg ends at: a ring-crossing index, −1 a corner, −2 a pause. */
+  /** What a side leg ends at: a ring-crossing index, −1 a corner, −2 a pause, −3 a
+   * way into a park. A path leg: 0 the next junction, −2 a pause, −4 a sharp turn. */
   event: number;
   /** The side leg ends a little before its crossing, and they'll cross there. */
   willCross: boolean;
@@ -91,10 +113,28 @@ export interface Walker {
   lastCrossing: number;
   /** Seconds left to stand (idle), or seconds waited so far (wait). */
   timer: number;
+
+  // In a park (see city/parkPaths.ts).
+  /** Index into network.parks, or −1 when on the sidewalk. */
+  park: number;
+  /** The path edge being walked (or just walked), and the node it leads to. */
+  pathEdge: number;
+  pathTo: number;
+  /** How far right of the path's middle they walk (m): people keep right. */
+  pathLane: number;
+  /** The rest of a path edge, after a stop partway along it. */
+  rest: Vec2[] | null;
+  /** Seconds since entering the park, and how long they mean to stay. */
+  parkTime: number;
+  parkStay: number;
+  /** The park just left, so nobody turns straight back into it. */
+  lastPark: number;
+  /** The way in (ring entrance index) a side leg ends at (event −3). */
+  entrance: number;
 }
 
 /** How many people can exist at once, however busy the area. */
-export const MAX_WALKERS = 110;
+export const MAX_WALKERS = 160;
 /** People exist within this distance of the player (m). */
 export const WALK_RADIUS = 190;
 const DESPAWN = WALK_RADIUS + 40;
@@ -137,6 +177,27 @@ const LOOK_AHEAD = 0.5;
  * second you stop and turn first. So nobody walks sideways or backwards. */
 const FACING_FULL = 0.25;
 const FACING_STOP = 0.85;
+/** Chance of turning in at each way into a park you pass. */
+const ENTER_CHANCE: Record<ParkKind, number> = { park: 0.4, pond: 0.5, wheel: 0.6, plaza: 0.9 };
+/** People per meter of footpath (before the time-of-day and weather factor). The open
+ * plazas round a fountain draw the biggest crowds. */
+const PATH_DENSITY: Record<ParkKind, number> = {
+  park: 1 / 20,
+  pond: 1 / 16,
+  wheel: 1 / 11,
+  plaza: 1 / 2,
+};
+/** Chance of stopping partway along a stretch of path, and for how long (s). */
+const PATH_PAUSE: Record<ParkKind, number> = { park: 0.18, pond: 0.3, wheel: 0.35, plaza: 0.55 };
+const PATH_PAUSE_TIME: [number, number] = [5, 22];
+/** Walking line: this far right of the path's middle (m). Those who stop step to the edge. */
+const PATH_LANE: [number, number] = [0.2, 0.55];
+const STAND_IN = 0.3;
+/** Paths join in a curve starting this far before the junction (m). */
+const JUNCTION_CURVE = 2.5;
+/** How long people stay in a park (s): between this and four times it, then they take
+ * the next way out. People linger longest round a fountain. */
+const STAY: Record<ParkKind, number> = { park: 60, pond: 80, wheel: 80, plaza: 150 };
 /** Speed kept into a sharp turn between two legs (m/s). */
 const PIVOT_SPEED = 0.35;
 /** Walking behind someone closer than this (m), you slow to their pace. */
@@ -202,6 +263,14 @@ export class PedestrianWorld {
     }
   }
 
+  /** Start afresh round a new spot (the explorer jumping somewhere): everyone goes, and
+   * the streets round the new spot fill straight away, as when the world starts. */
+  refill(): void {
+    for (const w of this.walkers) if (w.active) this.recycle(w);
+    this.filled = false;
+    this.nextManage = this.time;
+  }
+
   step(dt: number, player: Vec2, heading: number, gate: CrossingGate): void {
     if (this.suspended || this.density <= 0) {
       this.time += dt;
@@ -229,10 +298,16 @@ export class PedestrianWorld {
     if (w.state === 'idle') {
       w.speed = 0;
       w.timer -= dt;
-      this.turnToward(w, headingOf(this.towardBuildings(w)), dt);
+      if (w.park >= 0) w.parkTime += dt;
+      this.turnToward(
+        w,
+        headingOf(w.park >= 0 ? this.towardFocus(w) : this.towardBuildings(w)),
+        dt,
+      );
       if (w.timer <= 0) {
         w.state = 'walk';
-        this.planSide(w);
+        if (w.park >= 0) this.resumePath(w);
+        else this.planSide(w);
       }
       return;
     }
@@ -264,6 +339,8 @@ export class PedestrianWorld {
     if (w.legKind === 'toCurb')
       wanted = Math.min(wanted, Math.sqrt(2 * ACCEL * (w.legLength - w.legD)) + 0.1);
     if (w.legKind === 'side') wanted = Math.min(wanted, this.followSpeed(w));
+    if (w.legKind === 'path') wanted = Math.min(wanted, this.pathFollowSpeed(w));
+    if (w.park >= 0) w.parkTime += dt;
     // People pull up quicker than they set off, e.g. to turn a sharp corner.
     w.speed += Math.max(-BRAKE * dt, Math.min(ACCEL * dt, wanted - w.speed));
     w.legD += w.speed * dt;
@@ -301,6 +378,10 @@ export class PedestrianWorld {
           this.turnCorner(w);
           return;
         }
+        if (w.event === -3) {
+          this.enterPark(w);
+          return;
+        }
         if (w.willCross) {
           const rc = at(at(this.network.rings, w.ring).crossings, w.event);
           this.goToCurb(w, rc.crossing, rc.end);
@@ -335,6 +416,27 @@ export class PedestrianWorld {
         w.state = 'walk';
         this.planSide(w);
         return;
+      case 'enter':
+        this.atNode(w);
+        return;
+      case 'path':
+        if (w.event === -4) {
+          this.resumePath(w);
+          return;
+        }
+        if (w.event === -2) {
+          w.state = 'idle';
+          w.speed = 0;
+          w.timer = this.rng.range(PATH_PAUSE_TIME[0], PATH_PAUSE_TIME[1]);
+          return;
+        }
+        this.atNode(w);
+        return;
+      case 'exit':
+        w.park = -1;
+        w.state = 'walk';
+        this.planSide(w);
+        return;
       default:
         this.planSide(w);
     }
@@ -354,9 +456,33 @@ export class PedestrianWorld {
         event = i;
       }
     });
+    w.willCross = false;
+    // A way into a park before that: maybe turn in.
+    let entrance = -1;
+    let entranceT = goal;
+    ring.entrances.forEach((e, i) => {
+      if (e.side !== w.side || e.park === w.lastPark) return;
+      const ahead = (e.t - w.t) * w.dir;
+      if (ahead > 0.3 && ahead < (entranceT - w.t) * w.dir) {
+        entranceT = e.t;
+        entrance = i;
+      }
+    });
+    if (entrance >= 0) {
+      const e = at(ring.entrances, entrance);
+      if (this.rng.chance(ENTER_CHANCE[at(this.network.parks, e.park).kind])) {
+        const room = Math.max(0, (entranceT - w.t) * w.dir);
+        w.legKind = 'side';
+        w.legT0 = w.t;
+        w.legT1 = entranceT - w.dir * Math.min(APPROACH, room);
+        w.event = -3;
+        w.entrance = entrance;
+        this.setLeg(w, [ringPoint(side, w.t, w.w), ringPoint(side, w.legT1, w.w)]);
+        return;
+      }
+    }
     // Decide now whether to cross there, so people bear off toward the curb a
     // little before the zebra instead of turning sharply on the spot.
-    w.willCross = false;
     if (event >= 0) {
       const rc = at(ring.crossings, event);
       if (rc.crossing !== w.lastCrossing && this.rng.chance(CROSS_CHANCE)) {
@@ -510,11 +636,13 @@ export class PedestrianWorld {
   private groupByRing(): void {
     for (const list of this.byRing.values()) list.length = 0;
     for (const w of this.walkers) {
-      if (!w.active || w.legKind !== 'side') continue;
-      let list = this.byRing.get(w.ring);
+      if (!w.active || (w.legKind !== 'side' && w.legKind !== 'path')) continue;
+      // Sidewalk walkers by ring; park walkers by park (negative keys).
+      const key = w.legKind === 'path' ? -1 - w.park : w.ring;
+      let list = this.byRing.get(key);
       if (!list) {
         list = [];
-        this.byRing.set(w.ring, list);
+        this.byRing.set(key, list);
       }
       list.push(w);
     }
@@ -543,6 +671,13 @@ export class PedestrianWorld {
   }
 
   private heightAt(w: Walker): number {
+    if (w.park >= 0) {
+      // A park's paving is a touch higher than the sidewalk: ease up and down.
+      const k = w.legLength > 1e-6 ? Math.min(1, w.legD / w.legLength) : 1;
+      if (w.legKind === 'enter') return SIDEWALK_HEIGHT + (LOT_TOP - SIDEWALK_HEIGHT) * k;
+      if (w.legKind === 'exit') return LOT_TOP + (SIDEWALK_HEIGHT - LOT_TOP) * k;
+      return LOT_TOP;
+    }
     if (
       w.legKind === 'cross' ||
       w.legKind === 'toCurb' ||
@@ -619,6 +754,144 @@ export class PedestrianWorld {
   }
 
   // ---------------------------------------------------------------------------------
+  // Parks
+
+  /** From the sidewalk, curve in through the way into the park. */
+  private enterPark(w: Walker): void {
+    const e = at(at(this.network.rings, w.ring).entrances, w.entrance);
+    const park = at(this.network.parks, e.park);
+    const side = at(at(this.sides, w.ring), w.side);
+    w.park = e.park;
+    w.pathTo = e.node;
+    w.pathEdge = -1;
+    w.parkTime = 0;
+    w.parkStay = this.rng.range(1, 4) * STAY[park.kind];
+    w.rest = null;
+    w.pathLane = this.rng.range(PATH_LANE[0], PATH_LANE[1]);
+    w.legKind = 'enter';
+    this.setLeg(w, curve(w.pos, ringPoint(side, e.t, w.w), at(park.nodes, e.node).pos));
+  }
+
+  /** At a junction or a way in: pick the next path, or leave. */
+  private atNode(w: Walker): void {
+    const park = at(this.network.parks, w.park);
+    const node = at(park.nodes, w.pathTo);
+    if (node.entrance && w.pathEdge >= 0 && w.parkTime > w.parkStay) {
+      this.exitPark(w, park, w.pathTo);
+      return;
+    }
+    // Onward, not back the way you came (unless it's a dead end).
+    let options = node.edges.filter((e) => e !== w.pathEdge);
+    if (options.length === 0) options = node.edges;
+    const edge = options[Math.floor(this.rng.float() * options.length)];
+    if (edge === undefined) {
+      this.exitPark(w, park, w.pathTo);
+      return;
+    }
+    this.walkEdge(w, park, edge, w.pathTo);
+  }
+
+  /** Walk one stretch of path from node `from`, keeping right; maybe stop partway. */
+  private walkEdge(w: Walker, park: Park, edgeId: number, from: number): void {
+    const edge = at(park.edges, edgeId);
+    const forward = edge.a === from;
+    const middle = forward ? edge.points : [...edge.points].reverse();
+    const lane = offsetPolyline(middle, w.pathLane);
+    const length = polylineLength(lane);
+    const trim = Math.min(JUNCTION_CURVE, length / 3);
+    // Coming from another path: a gentle curve round the junction. Turning back at a
+    // dead end: aim a little further on, so the first step isn't sideways.
+    const node = at(park.nodes, from).pos;
+    const near = pointAlong(lane, trim).pos;
+    const turn = dot(normalize(sub(node, w.pos)), normalize(sub(near, node)));
+    const uTurn = edgeId === w.pathEdge;
+    const sharp = !uTurn && w.pathEdge >= 0 && turn < -0.3;
+    const s0 = Math.min(uTurn ? trim + 2 : trim, length);
+    const s1 = Math.max(s0, length - trim);
+    const start = pointAlong(lane, s0).pos;
+    const head = w.pathEdge >= 0 && !uTurn && !sharp ? curve(w.pos, node, start) : [w.pos, start];
+    w.pathEdge = edgeId;
+    w.pathTo = forward ? edge.b : edge.a;
+    w.legKind = 'path';
+    w.rest = null;
+    w.event = 0;
+    if (sharp) {
+      // A sharp fork: walk up to the junction, turn there, then set off (event −4).
+      w.event = -4;
+      w.rest = slicePolyline(lane, trim, s1);
+      this.setLeg(w, [w.pos, node]);
+      return;
+    }
+    if (s1 - s0 > 10 && this.rng.chance(PATH_PAUSE[park.kind])) {
+      // Step to the edge a little further on, facing the fountain, pond or wheel.
+      const stop = this.rng.range(s0 + 2, s1 - 5);
+      const spot = this.standingSpot(w, park, lane, stop + 1.6);
+      w.rest = slicePolyline(lane, stop + 3.2, s1);
+      w.event = -2;
+      this.setLeg(w, [...head, ...slicePolyline(lane, s0, stop).slice(1), spot]);
+      return;
+    }
+    this.setLeg(w, [...head, ...slicePolyline(lane, s0, s1).slice(1)]);
+  }
+
+  /** Beside the walking line at distance s, at the path's edge on the side nearer the focus. */
+  private standingSpot(w: Walker, park: Park, lane: Vec2[], s: number): Vec2 {
+    const { pos, dir } = pointAlong(lane, s);
+    const right = rightOf(dir);
+    const toward = dot(right, sub(park.focus, pos)) >= 0 ? 1 : -1;
+    const shift = toward * (park.width / 2 - STAND_IN) - w.pathLane;
+    return { x: pos.x + right.x * shift, y: pos.y + right.y * shift };
+  }
+
+  /** After a stop: back onto the walking line and on to the next junction. */
+  private resumePath(w: Walker): void {
+    w.legKind = 'path';
+    w.event = 0;
+    this.setLeg(w, [w.pos, ...(w.rest ?? [])]);
+    w.rest = null;
+  }
+
+  /** Out through a way in, onto the sidewalk, and off along it. */
+  private exitPark(w: Walker, park: Park, nodeId: number): void {
+    const node = at(park.nodes, nodeId);
+    const e = node.entrance;
+    const ringId = this.network.ringOfBlock[park.blockId];
+    if (!e || ringId === undefined) return;
+    const side = at(at(this.sides, ringId), e.side);
+    w.ring = ringId;
+    w.side = e.side;
+    this.chooseDirection(w);
+    const t = clamp(e.t + w.dir * 2.5, 0.3, side.length - 0.3);
+    w.t = t;
+    w.lastPark = w.park;
+    w.legKind = 'exit';
+    this.setLeg(w, [w.pos, ...curve(node.pos, ringPoint(side, e.t, w.w), ringPoint(side, t, w.w))]);
+  }
+
+  private towardFocus(w: Walker): Vec2 {
+    const park = at(this.network.parks, w.park);
+    const d = sub(park.focus, w.pos);
+    const len = Math.hypot(d.x, d.y);
+    return len > 0.5 ? { x: d.x / len, y: d.y / len } : fromHeading(w.heading);
+  }
+
+  /** On a path, slow behind someone walking the same way just ahead. */
+  private pathFollowSpeed(w: Walker): number {
+    let wanted = Infinity;
+    const f = fromHeading(w.heading);
+    for (const o of this.byRing.get(-1 - w.park) ?? []) {
+      if (o === w || o.state !== 'walk') continue;
+      const d = sub(o.pos, w.pos);
+      const ahead = dot(d, f);
+      const aside = Math.abs(d.x * f.y - d.y * f.x);
+      if (ahead <= 0.2 || ahead > FOLLOW_GAP + 0.2 || aside > 0.5) continue;
+      if (Math.cos(angleDiff(w.heading, o.heading)) < 0.5) continue;
+      wanted = Math.min(wanted, o.speed);
+    }
+    return wanted;
+  }
+
+  // ---------------------------------------------------------------------------------
   // Spawning and recycling
 
   private manage(player: Vec2, heading: number): void {
@@ -639,6 +912,18 @@ export class PedestrianWorld {
       people += weight;
       total += weight;
       near.push(i);
+      cumulative.push(total);
+    });
+    // Park paths near the player, as negative ids.
+    this.network.parks.forEach((park, p) => {
+      const lot = park.lot;
+      const dx = Math.max(lot.minX - player.x, 0, player.x - lot.maxX);
+      const dy = Math.max(lot.minY - player.y, 0, player.y - lot.maxY);
+      if (Math.hypot(dx, dy) > WALK_RADIUS) return;
+      const weight = park.length * PATH_DENSITY[park.kind];
+      people += weight;
+      total += weight;
+      near.push(-1 - p);
       cumulative.push(total);
     });
     const target = Math.min(MAX_WALKERS, Math.round(people * this.density));
@@ -669,6 +954,10 @@ export class PedestrianWorld {
       let k = 0;
       while (k < cumulative.length - 1 && (cumulative[k] ?? 0) < pick) k++;
       const ringId = at(near, k);
+      if (ringId < 0) {
+        if (this.spawnInPark(w, -1 - ringId, player, heading, initial)) return true;
+        continue;
+      }
       const sides = at(this.sides, ringId);
       const perimeter = sides[0].length * 2 + sides[1].length * 2;
       let along = this.rng.float() * perimeter;
@@ -692,22 +981,13 @@ export class PedestrianWorld {
           : SPAWN_MIN;
       if (d < min || d > WALK_RADIUS) continue;
       if (this.crowded(pos)) continue;
-      w.active = true;
-      w.look = Math.floor(this.rng.float() * 4294967296) >>> 0;
-      w.size = this.rng.range(0.92, 1.08);
-      w.pace = this.rng.range(1.1, 1.55);
-      w.speed = initial ? w.pace : 0;
-      w.state = 'walk';
+      this.wake(w, initial);
       w.ring = ringId;
       w.side = side;
       w.t = t;
       w.dir = dir;
       w.w = wOut;
-      w.crossing = -1;
-      w.lastCrossing = -1;
-      w.timer = 0;
       w.pos = pos;
-      w.walked = this.rng.range(0, 10);
       this.planSide(w);
       // A few people are already stood still: window shopping, waiting for a friend.
       if (this.rng.chance(0.12)) {
@@ -715,15 +995,96 @@ export class PedestrianWorld {
         w.timer = this.rng.range(5, 30);
       }
       const facing = w.state === 'idle' ? this.towardBuildings(w) : this.legDirection(w);
-      w.heading = facing ? headingOf(facing) : 0;
-      this.place(w);
-      w.prevPos = w.pos;
-      w.prevHeight = w.height;
-      w.prevHeading = w.heading;
-      w.prevWalked = w.walked;
+      this.settle(w, facing);
       return true;
     }
     return false;
+  }
+
+  /** A new person: their look, build and pace, and a clean state. */
+  private wake(w: Walker, initial: boolean): void {
+    w.active = true;
+    w.look = Math.floor(this.rng.float() * 4294967296) >>> 0;
+    w.size = this.rng.range(0.92, 1.08);
+    w.pace = this.rng.range(1.1, 1.55);
+    w.speed = initial ? w.pace : 0;
+    w.state = 'walk';
+    w.crossing = -1;
+    w.lastCrossing = -1;
+    w.timer = 0;
+    w.walked = this.rng.range(0, 10);
+    w.park = -1;
+    w.pathEdge = -1;
+    w.rest = null;
+    w.lastPark = -1;
+    w.parkTime = 0;
+  }
+
+  /** Face the way given, and start drawing from here (no smoothing from elsewhere). */
+  private settle(w: Walker, facing: Vec2 | null): void {
+    w.heading = facing ? headingOf(facing) : 0;
+    this.place(w);
+    w.prevPos = w.pos;
+    w.prevHeight = w.height;
+    w.prevHeading = w.heading;
+    w.prevWalked = w.walked;
+  }
+
+  /** Someone already in a park: strolling a path, or stood looking at the view. */
+  private spawnInPark(
+    w: Walker,
+    p: number,
+    player: Vec2,
+    heading: number,
+    initial: boolean,
+  ): boolean {
+    const park = at(this.network.parks, p);
+    let pick = this.rng.float() * park.length;
+    let edgeId = 0;
+    while (edgeId < park.edges.length - 1 && pick > at(park.edges, edgeId).length) {
+      pick -= at(park.edges, edgeId).length;
+      edgeId++;
+    }
+    const edge = at(park.edges, edgeId);
+    const forward = this.rng.chance(0.5);
+    const laneOut = this.rng.range(PATH_LANE[0], PATH_LANE[1]);
+    const lane = offsetPolyline(forward ? edge.points : [...edge.points].reverse(), laneOut);
+    const length = polylineLength(lane);
+    const end = Math.max(0, length - Math.min(JUNCTION_CURVE, length / 3));
+    if (end < 1) return false;
+    const s = this.rng.range(0.5, end);
+    let pos = pointAlong(lane, s).pos;
+    const d = distance(pos, player);
+    const min = initial ? INITIAL_MIN : inView(pos, player, heading) ? SPAWN_AHEAD_MIN : SPAWN_MIN;
+    if (d < min || d > WALK_RADIUS || this.crowded(pos)) return false;
+    const ringId = this.network.ringOfBlock[park.blockId];
+    if (ringId === undefined) return false;
+    this.wake(w, initial);
+    w.ring = ringId;
+    w.park = p;
+    w.pathEdge = edgeId;
+    w.pathTo = forward ? edge.b : edge.a;
+    w.pathLane = laneOut;
+    w.parkStay = this.rng.range(1, 4) * STAY[park.kind];
+    w.parkTime = this.rng.range(0, 0.6) * w.parkStay;
+    w.legKind = 'path';
+    w.event = 0;
+    // Plenty are already stood still: watching the fountain, the ducks, the wheel.
+    if (this.rng.chance(PATH_PAUSE[park.kind] * 0.8)) {
+      pos = this.standingSpot(w, park, lane, s);
+      w.pos = pos;
+      w.rest = slicePolyline(lane, Math.min(end, s + 1.6), end);
+      w.state = 'idle';
+      w.speed = 0;
+      w.timer = this.rng.range(PATH_PAUSE_TIME[0], PATH_PAUSE_TIME[1] * 1.5);
+      this.setLeg(w, [pos, pos]);
+      this.settle(w, this.towardFocus(w));
+      return true;
+    }
+    w.pos = pos;
+    this.setLeg(w, slicePolyline(lane, s, end));
+    this.settle(w, this.legDirection(w));
+    return true;
   }
 
   private crowded(p: Vec2): boolean {
@@ -737,6 +1098,7 @@ export class PedestrianWorld {
     }
     w.active = false;
     w.crossing = -1;
+    w.park = -1;
     w.speed = 0;
   }
 }
@@ -778,6 +1140,15 @@ function newWalker(id: number): Walker {
     lane: 0,
     lastCrossing: -1,
     timer: 0,
+    park: -1,
+    pathEdge: -1,
+    pathTo: 0,
+    pathLane: 0.4,
+    rest: null,
+    parkTime: 0,
+    parkStay: 0,
+    lastPark: -1,
+    entrance: -1,
   };
 }
 

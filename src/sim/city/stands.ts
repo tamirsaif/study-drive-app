@@ -3,6 +3,7 @@ import type { Rng } from '../rng';
 import type { Building } from './buildings';
 import type { Block } from './districts';
 import { onLandmark, type Landmark } from './landmarks';
+import { distanceToPaths, type Park } from './parkPaths';
 import type { Tree } from './props';
 
 /**
@@ -128,6 +129,8 @@ export interface StandInput {
   blocks: readonly Block[];
   buildings: readonly Building[];
   landmarks: readonly Landmark[];
+  /** Park paths, lamps and benches: stands keep off them. Optional for old callers. */
+  parks?: readonly Park[];
   trees: readonly Tree[];
 }
 
@@ -147,8 +150,19 @@ export function placeStands(input: StandInput, rng: Rng): Stand[] {
     const landmarks = input.landmarks.filter((l) => l.blockId === block.id);
     const walls = (byBlock.get(block.id) ?? []).map((b) => grow(b.footprint, WALL_GAP));
     const trees = input.trees.filter((t) => near(block.lot, t.pos, 4));
+    const park = input.parks?.find((p) => p.blockId === block.id);
+    const onPath = (r: Rect): boolean => {
+      if (!park) return false;
+      const c = { x: (r.minX + r.maxX) / 2, y: (r.minY + r.maxY) / 2 };
+      const reach = Math.hypot(r.maxX - r.minX, r.maxY - r.minY) / 2;
+      return (
+        distanceToPaths(park, c) < park.width / 2 + reach + 0.4 ||
+        [...park.lamps, ...park.benches].some((f) => overlapsCircle(r, f.pos, 1))
+      );
+    };
     const blocked = (r: Rect): boolean =>
       !inside(block.lot, r) ||
+      onPath(r) ||
       walls.some((w) => overlaps(w, r)) ||
       trees.some((t) => overlapsCircle(r, t.pos, 0.6)) ||
       landmarks.some((l) => cornersOf(r).some((p) => onLandmark(l, p, CLEARANCE + 2))) ||

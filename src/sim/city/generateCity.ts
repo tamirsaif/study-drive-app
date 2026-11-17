@@ -6,6 +6,7 @@ import { addNodeMovements, makeMovement } from '../roads/turns';
 import type { ParkingLot, ParkingSpot, RoadGraph } from '../roads/types';
 import { createRng, type Seed } from '../rng';
 import { placeBillboards, type Billboard } from './billboards';
+import { layParkPaths, type Park } from './parkPaths';
 import { placeStands, type Stand } from './stands';
 import { placeLandmark, type Landmark } from './landmarks';
 import { layoutFromPlan, paintOf, planConfig, type CityPlan } from './plan';
@@ -46,6 +47,8 @@ export interface City {
   billboards: Billboard[];
   /** Food carts, kiosks, stalls, café tables, bike racks and bins in front of buildings. */
   stands: Stand[];
+  /** Footpaths, lamps and benches in the parks and plazas. */
+  parks: Park[];
 }
 
 /**
@@ -127,7 +130,8 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
   const landmarks = blocks.flatMap((b) =>
     b.use === 'landmark' && b.landmark ? [placeLandmark(b.landmark, b.id, b.lot)] : [],
   );
-  const props = buildProps(blocks, parking.spots, rng.fork('props'), landmarks);
+  const parks = layParkPaths(blocks, landmarks);
+  const props = buildProps(blocks, parking.spots, rng.fork('props'), landmarks, parks);
   const scenery = config.waterfront
     ? buildScenery(
         {
@@ -155,6 +159,7 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
       blocks,
       buildings,
       landmarks,
+      parks,
       trees: [...props.trees, ...(scenery?.parkTrees ?? [])],
     },
     rng.fork('stands'),
@@ -176,6 +181,7 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
     scenery,
     billboards,
     stands,
+    parks,
   };
 }
 

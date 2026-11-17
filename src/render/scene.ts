@@ -13,6 +13,7 @@ import { turnSignalAt } from '../sim/vehicle/signals';
 import { wiperAngle } from '../sim/weather/wipers';
 import { TIME_OF_DAY, type Settings, type TimeOfDay, type Weather } from '../state/persistence';
 import { photoStore } from '../state/photos';
+import { satelliteFor, setSatellite } from '../state/satellite';
 import type { Session } from '../state/session';
 import { driveStore } from '../state/store';
 import { DriverCamera } from './camera';
@@ -65,6 +66,19 @@ const PHOTO_DELAY = 250;
  * 'explore' is the explorer (?explore): no trip, a free camera, people round it.
  */
 export type SceneMode = 'drive' | 'preview' | 'explore';
+/**
+ * Satellite picture for the maps: at most this many pixels per meter and pixels on its
+ * long side, taken in square tiles from this high up, a moment after the page shows.
+ */
+const SATELLITE_SCALE = 2;
+const SATELLITE_MAX = 4096;
+const SATELLITE_TILE = 1024;
+const SATELLITE_HEIGHT = 450;
+const SATELLITE_DELAY = 700;
+/** What shows through the water from above (matches the maps' sea colour). */
+const SATELLITE_SEA = '#30546e';
+/** The explorer's view moving faster than this (m/s) is a jump: people refill after it. */
+const JUMP_SPEED = 150;
 /** The explorer starts this high over the middle of the city (m). */
 const EXPLORE_START_HEIGHT = 120;
 
@@ -92,6 +106,10 @@ export class SceneRenderer {
   private readonly explorePeople: PedestrianWorld | null = null;
   private peopleClock = 0;
   private lastFlyId = 0;
+  private satelliteTimer = 0;
+  /** The explorer's people: where they were last centred, and a jump to settle after. */
+  private peopleFocus: { x: number; y: number } | null = null;
+  private peopleJumped = false;
   private readonly lightsView: TrafficLightsView;
   /** Draws only nearby buildings, trees and poles into the sun's shadows. */
   private readonly shadowCasters: ShadowCasters;
@@ -278,6 +296,10 @@ export class SceneRenderer {
     // Listening for visibility events instead proved fragile: some embedded browsers
     // report "hidden" on load and never report "visible" again.
     this.renderer.setAnimationLoop(this.frame);
+    // The maps' satellite picture, once per city (it survives this engine).
+    if (!satelliteFor(this.session.city)) {
+      this.satelliteTimer = window.setTimeout(() => this.takeSatellite(), SATELLITE_DELAY);
+    }
     // The home screen's pictures, once per page (they survive this engine).
     if (this.mode === 'preview' && !photoStore.getState().ready) {
       this.photoTimer = window.setTimeout(() => this.takePhotos(), PHOTO_DELAY);
@@ -334,9 +356,87 @@ export class SceneRenderer {
     return this.canvas.toDataURL('image/jpeg', PHOTO_QUALITY);
   }
 
+  /**
+   * Photographs the whole city straight down in clear afternoon light, tile by tile, for
+   * the maps (see state/satellite.ts). No shadows, fog, sky, people, traffic or own car:
+   * just the streets, roofs, parks and water. Takes a fraction of a second, once.
+   */
+  takeSatellite(): void {
+    if (this.disposed) return;
+    const city = this.session.city;
+    const b = city.bounds;
+    const width = b.maxX - b.minX;
+    const height = b.maxY - b.minY;
+    const scale = Math.min(SATELLITE_SCALE, SATELLITE_MAX / Math.max(width, height));
+    const out = document.createElement('canvas');
+    out.width = Math.ceil(width * scale);
+    out.height = Math.ceil(height * scale);
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+
+    // Set the scene up for it (and remember how to put it back).
+    const hidden: THREE.Object3D[] = [this.sky.mesh, this.car.group, this.rain.mesh];
+    if (this.peopleView) hidden.push(this.peopleView.group);
+    if (this.trafficView) hidden.push(this.trafficView.group);
+    const wasVisible = hidden.map((o) => o.visible);
+    const fog = this.scene.fog;
+    const pixelRatio = this.renderer.getPixelRatio();
+    this.applyEnvironment({ timeOfDay: 'afternoon', weather: 'clear' });
+    for (const o of hidden) o.visible = false;
+    this.scene.fog = null;
+    // Water seen straight down is nearly black (it only shines at a low angle); from a
+    // satellite it should read as sea.
+    const water = this.scene.getObjectByName('water') as THREE.Mesh | undefined;
+    const deep = (water?.material as THREE.ShaderMaterial | undefined)?.uniforms?.uDeep;
+    const deepWas = deep ? (deep.value as THREE.Color).clone() : null;
+    if (deep) (deep.value as THREE.Color).set(SATELLITE_SEA);
+    // The sun's shadow area is moved far off the map, so nothing is shadowed but the
+    // light still comes from the sun's direction.
+    const dir = sunDirection(this.preset);
+    this.sun.target.position.set(1e5, 0, 1e5);
+    this.sun.position.copy(this.sun.target.position).addScaledVector(dir, 400);
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(SATELLITE_TILE, SATELLITE_TILE, false);
+
+    const tile = SATELLITE_TILE / scale; // meters per tile
+    const camera = new THREE.OrthographicCamera(
+      -tile / 2,
+      tile / 2,
+      tile / 2,
+      -tile / 2,
+      1,
+      SATELLITE_HEIGHT + 20,
+    );
+    camera.up.set(0, 0, -1); // north at the top of the picture
+    const t = performance.now() / 1000;
+    for (let row = 0; row * tile < height; row++) {
+      for (let col = 0; col * tile < width; col++) {
+        const center = { x: b.minX + (col + 0.5) * tile, y: b.maxY - (row + 0.5) * tile };
+        camera.position.set(...toWorld(center, SATELLITE_HEIGHT));
+        camera.lookAt(...toWorld(center, 0));
+        camera.updateMatrixWorld();
+        this.city.update(t, camera.position);
+        this.renderer.render(this.scene, camera);
+        ctx.drawImage(this.canvas, col * SATELLITE_TILE, row * SATELLITE_TILE);
+      }
+    }
+
+    // Back to how it was.
+    hidden.forEach((o, i) => (o.visible = wasVisible[i] ?? true));
+    this.scene.fog = fog;
+    if (deep && deepWas) (deep.value as THREE.Color).copy(deepWas);
+    this.applyEnvironment(
+      this.mode === 'explore' ? exploreStore.getState() : this.session.store.getState().settings,
+    );
+    this.renderer.setPixelRatio(pixelRatio);
+    this.resize();
+    setSatellite(city, { canvas: out, area: b, scale });
+  }
+
   dispose(): void {
     this.disposed = true;
     window.clearTimeout(this.photoTimer);
+    window.clearTimeout(this.satelliteTimer);
     this.unsubscribe();
     this.renderer.setAnimationLoop(null);
     if (this.mode === 'drive') window.removeEventListener('keydown', this.onKey);
@@ -501,6 +601,7 @@ export class SceneRenderer {
     if (state.flyTo && state.flyTo.id !== this.lastFlyId) {
       this.lastFlyId = state.flyTo.id;
       free.flyTo(state.flyTo, state.flyTo.height, state.flyTo.look);
+      this.peopleJumped = true;
     }
     free.update(dt, this.view.camera);
     if (this.previewSignals) {
@@ -513,6 +614,16 @@ export class SceneRenderer {
       this.peopleClock += dt;
       const focus = this.exploreFocus();
       const at = { x: focus.x, y: -focus.z };
+      // After a jump (a fly-to, or gliding far), refill round the new spot once the view
+      // settles, rather than leaving it empty until people stroll in from 70 m away.
+      const last = this.peopleFocus;
+      const moved = last ? Math.hypot(at.x - last.x, at.y - last.y) : 0;
+      this.peopleFocus = at;
+      if (moved > JUMP_SPEED * Math.max(dt, 1e-3)) this.peopleJumped = true;
+      else if (this.peopleJumped && !free.flying && moved < 0.5) {
+        this.peopleJumped = false;
+        people.refill();
+      }
       while (this.peopleClock >= STEP) {
         this.peopleClock -= STEP;
         people.step(STEP, at, free.heading, this.exploreGate);

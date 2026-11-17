@@ -572,17 +572,18 @@ class InstrumentCluster {
     ctx.stroke();
     ctx.strokeStyle = '#4f9dff';
     ctx.beginPath();
-    ctx.arc(cx, cy, r, start, start + sweep * 0.82);
+    ctx.arc(cx, cy, r, start, start + sweep); // full charge
     ctx.stroke();
     ctx.lineCap = 'butt';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#f2f5f9';
-    ctx.font = '600 52px system-ui, sans-serif';
-    ctx.fillText('82%', cx, cy - 4);
+    // A touch smaller than before, so the extra digit of "100%" sits well inside the ring.
+    ctx.font = '600 46px system-ui, sans-serif';
+    ctx.fillText('100%', cx, cy - 4);
     ctx.fillStyle = '#7d8798';
     ctx.font = '500 20px system-ui, sans-serif';
-    ctx.fillText('410 km', cx, cy + 40);
+    ctx.fillText('500 km', cx, cy + 40);
   }
 
   private drawArrow(

@@ -3,6 +3,7 @@ import type { Polyline, Rect, Vec2 } from '../sim/geometry';
 import { halfWidth } from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
 import type { Route } from '../sim/routing/route';
+import { satelliteFor } from '../state/satellite';
 
 /**
  * The big top-down map you can open while driving: the whole city (water, parks,
@@ -10,11 +11,17 @@ import type { Route } from '../sim/routing/route';
  * and the car itself. Plain Canvas 2D, north up.
  *
  * The city never changes, so it's drawn once into an off-screen picture; each frame
- * only copies that picture and draws the route and the car on top.
+ * only copies that picture and draws the route and the car on top. With `satellite`
+ * on, the satellite picture of the city (state/satellite.ts) is used instead, as soon
+ * as the 3D engine has taken it.
  */
 
 const COLORS = {
   water: '#0f2236',
+  /** Round the satellite picture: open sea in daylight. */
+  sea: '#30546e',
+  /** A dark outline under the route, so it stands out on the satellite picture. */
+  casing: 'rgba(8, 12, 18, 0.85)',
   land: '#1a2029',
   block: '#262d38',
   downtown: '#2f3744',
@@ -53,9 +60,11 @@ export class CityMap {
   private readonly base = document.createElement('canvas');
   private readonly baseZoom: number;
   private readonly bounds: Rect;
+  private readonly satellite: boolean;
 
-  constructor(city: City) {
+  constructor(city: City, options: { satellite?: boolean } = {}) {
     this.city = city;
+    this.satellite = options.satellite ?? false;
     this.bounds = city.bounds;
     const width = this.bounds.maxX - this.bounds.minX;
     const height = this.bounds.maxY - this.bounds.minY;
@@ -89,8 +98,9 @@ export class CityMap {
     view: MapView,
     trip: MapTrip | null,
   ): void {
+    const photo = this.satellite ? satelliteFor(this.city) : null;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = COLORS.water;
+    ctx.fillStyle = photo ? COLORS.sea : COLORS.water;
     ctx.fillRect(0, 0, width, height);
 
     // World → canvas: scale, flip y so north is up, centre the view.
@@ -99,8 +109,9 @@ export class CityMap {
     const ty = height / 2 + view.center.y * k;
     const b = this.bounds;
     ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(
-      this.base,
+      photo?.canvas ?? this.base,
       b.minX * k + tx,
       -b.maxY * k + ty,
       (b.maxX - b.minX) * k,
@@ -113,12 +124,21 @@ export class CityMap {
     ctx.lineJoin = 'round';
     const px = 1 / k; // one canvas pixel, in meters
     const { route, s } = trip;
+    const driven = routePath(route, 0, s);
+    const ahead = routePath(route, s, route.length);
+    if (photo) {
+      ctx.strokeStyle = COLORS.casing;
+      ctx.lineWidth = 5 * px;
+      ctx.stroke(driven);
+      ctx.lineWidth = 7.5 * px;
+      ctx.stroke(ahead);
+    }
     ctx.strokeStyle = COLORS.driven;
     ctx.lineWidth = 3 * px;
-    ctx.stroke(routePath(route, 0, s));
+    ctx.stroke(driven);
     ctx.strokeStyle = trip.finalLeg ? COLORS.final : COLORS.wander;
     ctx.lineWidth = 4.5 * px;
-    ctx.stroke(routePath(route, s, route.length));
+    ctx.stroke(ahead);
 
     if (trip.finalLeg) {
       const end = route.sample(route.length).pos;
