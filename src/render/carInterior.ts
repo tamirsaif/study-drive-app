@@ -32,6 +32,13 @@ const WHEEL_TILT = -0.36;
 const WHEEL_RADIUS = 0.185;
 
 /** The centre screen: its middle, its tilt (back, and turned toward the driver), its size. */
+/**
+ * Where the windshield's top edge (the roof header) is, front to back (car z, m).
+ * Set back over the dashboard so the glass is tall: from the driver's eyes it sits
+ * about 22° above straight ahead, near the top of the view.
+ */
+const HEADER_Z = -0.3;
+
 const SCREEN_CENTRE: V3 = [0.06, 1.005, -0.59];
 const SCREEN_TILT: V3 = [-0.15, -0.2, 0];
 export const SCREEN_SIZE = { width: 0.34, height: 0.2125 };
@@ -315,20 +322,22 @@ function cabinParts(): Parts {
     add(soft(0.012, 0.022, 0.13, 0.005), C.metal, [side * 0.708, 0.765, -0.42]);
     add(soft(0.05, 0.012, 0.16, 0.005), C.piano, [side * 0.672, 0.704, -0.3]);
 
-    // Pillars and the roof rail above the windows.
-    add(beam([side * 0.745, 0.9, -1.2], [side * 0.63, 1.42, -0.57], 0.055, 0.07), C.pillar);
+    // Pillars and the roof rail above the windows. The windshield's top edge sits well
+    // back (a panoramic screen), so the view takes in the tops of the towers.
+    add(beam([side * 0.745, 0.9, -1.2], [side * 0.63, 1.43, HEADER_Z], 0.055, 0.07), C.pillar);
     add(beam([side * 0.79, 0.93, 0.2], [side * 0.665, 1.425, 0.2], 0.05, 0.13), C.pillar);
     add(beam([side * 0.79, 0.93, 1.25], [side * 0.655, 1.42, 0.88], 0.07, 0.2), C.pillar);
-    add(beam([side * 0.65, 1.42, -0.57], [side * 0.65, 1.425, 0.9], 0.06, 0.05), C.pillar);
+    add(beam([side * 0.65, 1.43, HEADER_Z], [side * 0.65, 1.425, 0.9], 0.06, 0.05), C.pillar);
   }
 
   // Roof lining, with a lip above the windshield.
-  add(box(1.34, 0.03, 2.0), C.headliner, [0, 1.445, 0.42]);
-  add(soft(1.3, 0.03, 0.06, 0.01), C.pillar, [0, 1.428, -0.555]);
-  // Rear-view mirror on a short stalk.
-  add(box(0.02, 0.07, 0.02), C.dark, [0.02, 1.39, -0.56]);
-  add(soft(0.25, 0.07, 0.03, 0.012), C.dark, [0.02, 1.335, -0.545], [0, -0.3, 0]);
-  add(box(0.225, 0.052, 0.004), C.mirror, [0.0255, 1.335, -0.5285], [0, -0.3, 0]);
+  const liner = 1.42 - HEADER_Z;
+  add(box(1.34, 0.03, liner), C.headliner, [0, 1.445, HEADER_Z + liner / 2]);
+  add(soft(1.3, 0.03, 0.06, 0.01), C.pillar, [0, 1.43, HEADER_Z + 0.015]);
+  // Rear-view mirror on a short stalk glued to the glass, where it always sat.
+  add(box(0.02, 0.12, 0.02), C.dark, [0.02, 1.38, -0.565]);
+  add(soft(0.25, 0.07, 0.03, 0.012), C.dark, [0.02, 1.315, -0.545], [0, -0.3, 0]);
+  add(box(0.225, 0.052, 0.004), C.mirror, [0.0255, 1.315, -0.5285], [0, -0.3, 0]);
 
   // Passenger seat, with leather centre panels.
   const px = 0.39;

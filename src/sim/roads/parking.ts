@@ -2,11 +2,13 @@ import type { Block } from '../city/districts';
 import {
   add,
   at,
+  dot,
   headingOf,
   pointAlong,
   rectContains,
   rightOf,
   scale,
+  sub,
   type Polyline,
   type Vec2,
 } from '../geometry';
@@ -18,10 +20,16 @@ import type { ParkingLot, ParkingSpot, RoadEdge, RoadGraph } from './types';
 export const CURB_SPOT_LENGTH = 6.5;
 /** Curb spots stay this far from the ends of an edge, clear of intersections. */
 export const CURB_CLEARANCE = 15;
-const LOT_SPOT_WIDTH = 2.6;
-const LOT_SPOT_DEPTH = 5;
-const LOT_AISLE = 6;
-const LOT_MARGIN = 3;
+/** Lot bays: a little roomier than the legal minimum, so cars turn in calmly. */
+export const LOT_SPOT_WIDTH = 2.75;
+export const LOT_SPOT_DEPTH = 5.5;
+/** Width of a driving aisle between two rows of spots. */
+export const LOT_AISLE = 6.5;
+const LOT_MARGIN = 2;
+/** The turn off the street into a lot's driveway starts this far before it (m). */
+export const LOT_TURN_IN = 7;
+/** Curb spots stay this far from a lot driveway, so the way in is never blocked (m). */
+const DRIVEWAY_CLEARANCE = 14;
 
 export interface Parking {
   spots: ParkingSpot[];
@@ -42,6 +50,13 @@ export function buildParking(
   const spots: ParkingSpot[] = [];
   const lots: ParkingLot[] = [];
 
+  const accesses = blocks.map((b) => (b.use === 'parkingLot' ? lotAccess(graph, b) : null));
+  const nearDriveway = (edge: RoadEdge, offset: number): boolean =>
+    accesses.some(
+      (a) =>
+        a !== null && a.edge.id === edge.id && Math.abs(a.offset - offset) < DRIVEWAY_CLEARANCE,
+    );
+
   const curbRng = rng.fork('curb');
   for (const edge of graph.edges) {
     if (edge.type !== 'local' || edge.twin === null) continue;
@@ -56,23 +71,24 @@ export function buildParking(
     const start = CURB_CLEARANCE + startShare * (room - count * CURB_SPOT_LENGTH);
     for (let k = 0; k < count; k++) {
       const offset = start + CURB_SPOT_LENGTH * (k + 0.5);
-      spots.push(curbSpot(spots.length, edge, offset));
+      if (!nearDriveway(edge, offset)) spots.push(curbSpot(spots.length, edge, offset));
     }
   }
 
-  for (const block of blocks) {
-    if (block.use !== 'parkingLot') continue;
-    const access = lotAccess(graph, block);
-    if (!access) continue;
+  blocks.forEach((block, i) => {
+    const access = accesses[i];
+    if (!access) return;
+    const layout = lotLayout(block, access.edge, access.offset);
     const lot: ParkingLot = {
       id: lots.length,
       blockId: block.id,
       edgeId: access.edge.id,
-      offset: access.offset,
+      offset: access.offset - LOT_TURN_IN,
       entrance: access.entrance,
       spots: [],
+      aisles: layout.aisles,
     };
-    for (const { pos, heading } of lotSpotPositions(block)) {
+    for (const { pos, heading, approach } of layout.spots) {
       const id = spots.length;
       spots.push({
         id,
@@ -82,11 +98,12 @@ export function buildParking(
         pos,
         heading,
         lotId: lot.id,
+        approach,
       });
       lot.spots.push(id);
     }
     lots.push(lot);
-  }
+  });
   return { spots, lots };
 }
 
@@ -102,6 +119,7 @@ function curbSpot(id: number, edge: RoadEdge, offset: number): ParkingSpot {
     pos: add(pos, scale(rightOf(dir), shift)),
     heading: headingOf(dir),
     lotId: null,
+    approach: null,
   };
 }
 
@@ -128,26 +146,70 @@ function lotAccess(
   return best;
 }
 
-/** Pairs of nose-in rows facing a shared aisle, centred in the lot. */
-function lotSpotPositions(block: Block): Array<{ pos: Vec2; heading: number }> {
+interface LotLayout {
+  spots: Array<{ pos: Vec2; heading: number; approach: Vec2[] }>;
+  aisles: Array<[Vec2, Vec2]>;
+}
+
+/**
+ * A lot laid out the way real ones are, measured from where its driveway leaves the
+ * street: a front aisle running along the street side, and from it, aisles going
+ * deeper into the lot with a row of nose-in spots on each side.
+ *
+ * Positions are worked out in the lot's own frame: `a` runs along the street (the
+ * direction of travel), `b` goes from the street lane into the lot.
+ */
+function lotLayout(block: Block, edge: RoadEdge, offset: number): LotLayout {
+  const lane = pointAlong(at(edge.laneCenterlines, 0), offset);
+  const along = lane.dir;
+  const into = rightOf(along);
+  const world = (a: number, b: number): Vec2 => add(lane.pos, add(scale(along, a), scale(into, b)));
+
+  // The lot's extent in that frame.
   const r = block.lot;
-  const out: Array<{ pos: Vec2; heading: number }> = [];
-  const width = r.maxX - r.minX - 2 * LOT_MARGIN;
-  const height = r.maxY - r.minY - 2 * LOT_MARGIN;
-  const perRow = Math.floor(width / LOT_SPOT_WIDTH);
-  const rowStartX = r.minX + LOT_MARGIN + (width - perRow * LOT_SPOT_WIDTH) / 2;
-  // Each pair is row + aisle + row; pairs are separated by another aisle.
-  const pairHeight = 2 * LOT_SPOT_DEPTH + LOT_AISLE;
-  const pairs = Math.floor((height + LOT_AISLE) / (pairHeight + LOT_AISLE));
-  const used = pairs * pairHeight + Math.max(0, pairs - 1) * LOT_AISLE;
-  for (let p = 0; p < pairs; p++) {
-    const y = r.minY + LOT_MARGIN + (height - used) / 2 + p * (pairHeight + LOT_AISLE);
-    for (const [cy, heading] of [
-      [y + LOT_SPOT_DEPTH / 2, -Math.PI / 2],
-      [y + LOT_SPOT_DEPTH + LOT_AISLE + LOT_SPOT_DEPTH / 2, Math.PI / 2],
-    ] as const) {
+  const corners = [
+    { x: r.minX, y: r.minY },
+    { x: r.maxX, y: r.minY },
+    { x: r.minX, y: r.maxY },
+    { x: r.maxX, y: r.maxY },
+  ].map((c) => sub(c, lane.pos));
+  const as = corners.map((c) => dot(c, along));
+  const bs = corners.map((c) => dot(c, into));
+  const aMin = Math.min(...as) + LOT_MARGIN;
+  const aMax = Math.max(...as) - LOT_MARGIN;
+  const bNear = Math.min(...bs) + LOT_MARGIN;
+  const bFar = Math.max(...bs) - LOT_MARGIN;
+
+  const front = bNear + LOT_AISLE / 2;
+  const rowStart = bNear + LOT_AISLE;
+  const perRow = Math.floor((bFar - rowStart) / LOT_SPOT_WIDTH);
+  const module = 2 * LOT_SPOT_DEPTH + LOT_AISLE;
+  const modules = Math.floor((aMax - aMin) / module);
+  const spareA = aMax - aMin - modules * module;
+  const out: LotLayout = { spots: [], aisles: [] };
+  if (perRow < 1 || modules < 1) return out;
+
+  out.aisles.push([world(aMin, front), world(aMax, front)]);
+  for (let m = 0; m < modules; m++) {
+    const aisle = aMin + spareA / 2 + module * (m + 0.5);
+    out.aisles.push([world(aisle, rowStart), world(aisle, rowStart + perRow * LOT_SPOT_WIDTH)]);
+    for (const side of [-1, 1]) {
+      const a = aisle + side * (LOT_AISLE / 2 + LOT_SPOT_DEPTH / 2);
       for (let k = 0; k < perRow; k++) {
-        out.push({ pos: { x: rowStartX + LOT_SPOT_WIDTH * (k + 0.5), y: cy }, heading });
+        const b = rowStart + LOT_SPOT_WIDTH * (k + 0.5);
+        out.spots.push({
+          pos: world(a, b),
+          heading: headingOf(scale(along, side)),
+          // Lane → driveway → front aisle → this row's aisle → into the spot.
+          approach: [
+            world(-LOT_TURN_IN, 0),
+            world(0, 0),
+            world(0, front),
+            world(aisle, front),
+            world(aisle, b),
+            world(a, b),
+          ],
+        });
       }
     }
   }

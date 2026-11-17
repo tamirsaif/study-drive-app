@@ -55,6 +55,8 @@ const CORNER_CLEARANCE = 9;
 /** Share of curb and lot spots with a parked car. */
 const CURB_OCCUPANCY = 0.35;
 const LOT_OCCUPANCY = 0.55;
+/** No streetlight or tree stands this close to a car park's driveway (m). */
+const DRIVEWAY_CLEARANCE = 4.5;
 
 export function buildProps(
   blocks: readonly Block[],
@@ -64,6 +66,15 @@ export function buildProps(
 ): Props {
   const trees: Tree[] = [];
   const lights: StreetLight[] = [];
+  // Car park driveways must stay open: from the street lane to the lot's front aisle.
+  const driveways = new Map<number, [Vec2, Vec2]>();
+  for (const spot of parking) {
+    const a = spot.approach?.[1];
+    const b = spot.approach?.[2];
+    if (spot.lotId !== null && a && b) driveways.set(spot.lotId, [a, b]);
+  }
+  const onDriveway = (p: Vec2): boolean =>
+    [...driveways.values()].some(([a, b]) => distanceToSegment(p, a, b) < DRIVEWAY_CLEARANCE);
   const treeRng = rng.fork('trees');
   const lightRng = rng.fork('lights');
 
@@ -109,7 +120,7 @@ export function buildProps(
     const leafy = block.district === 'residential' || block.district === 'suburban';
     for (const side of sides(walk)) {
       for (const { pos, outward } of along(side, LIGHT_SPACING, lightRng.range(0, LIGHT_SPACING))) {
-        lights.push({ pos, heading: Math.atan2(outward.y, outward.x) });
+        if (!onDriveway(pos)) lights.push({ pos, heading: Math.atan2(outward.y, outward.x) });
       }
       if (!leafy || block.use !== 'buildings') continue;
       for (const { pos } of along(
@@ -120,7 +131,7 @@ export function buildProps(
         const keep = treeRng.chance(0.6);
         const height = treeRng.range(5, 8);
         // Leave room around streetlights.
-        if (!keep || lights.some((l) => distance(l.pos, pos) < 4)) continue;
+        if (!keep || onDriveway(pos) || lights.some((l) => distance(l.pos, pos) < 4)) continue;
         trees.push({ pos, height, radius: height * 0.3 });
       }
     }
@@ -191,3 +202,12 @@ const expand = (r: Rect, by: number): Rect => ({
 const shrinkRect = (r: Rect, by: number): Rect => expand(r, -by);
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
+/** Shortest distance from p to the segment a–b. */
+function distanceToSegment(p: Vec2, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0, 1) : 0;
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+}

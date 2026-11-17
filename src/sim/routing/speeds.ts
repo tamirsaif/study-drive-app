@@ -4,8 +4,11 @@ import type { RoadGraph } from '../roads/types';
 
 /** Normal cruising speed as a share of the speed limit. Leaves room to speed up when late. */
 export const CRUISE_SHARE = 0.95;
-/** Sideways acceleration allowed in curves (m/s²). Low, so turns feel calm. */
-export const MAX_LATERAL_ACCEL = 3;
+/**
+ * Sideways acceleration allowed in curves (m/s²). Still calm (a passenger barely
+ * leans), but brisk enough that turns don't crawl.
+ */
+export const MAX_LATERAL_ACCEL = 3.5;
 /** Firm braking used as a safety net for slower stretches ahead (m/s²). */
 export const PLANNING_BRAKE = 1.8;
 /** Normal, comfortable braking for turns ahead (m/s²). */

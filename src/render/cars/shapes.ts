@@ -106,7 +106,8 @@ const SEDAN: CarShape = {
 /**
  * The car you ride in: the sedan with a lower, flatter bonnet (so a strip of it
  * shows over the dashboard from the driver's seat) and a slightly taller roof with
- * a more swept-back windshield (so the roof doesn't crowd the view).
+ * a more swept-back windshield that runs back over the front seats (so the roof
+ * doesn't crowd the view and the tops of the towers show).
  */
 export const PLAYER_SHAPE: CarShape = {
   ...SEDAN,
@@ -115,7 +116,9 @@ export const PLAYER_SHAPE: CarShape = {
     st(-2.27, 0.985, 0.69, 0.77, 0.82, 0.05),
     st(-1.75, 1, 0.79, 0.86, 0.84, 0.05),
     st(-1.0, 1, 0.86, 0.9, 0.86, 0.04, G, G),
-    st(-0.3, 1, 0.94, 1.45, 0.74, 0.07, G, P),
+    // Glass reaches back over the front seats (a panoramic windshield), then the roof.
+    st(-0.3, 1, 0.94, 1.45, 0.74, 0.07, G, G),
+    st(0.05, 1, 0.945, 1.48, 0.735, 0.07, G, P),
     st(0.45, 1, 0.95, 1.5, 0.73, 0.07, G, P),
     st(1.05, 1, 0.96, 1.44, 0.72, 0.07, G, G),
     ...SEDAN.stations.slice(7),

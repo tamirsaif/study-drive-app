@@ -47,6 +47,19 @@ describe('random walk', () => {
     expect(repeats / edges.length).toBeLessThan(0.1);
   });
 
+  it('roams the whole city instead of circling one area', () => {
+    // About an hour of driving. Some streets come round again, but most are new.
+    for (const seed of [1, 2, 3]) {
+      const edges = walk('normal', seed, 400).filter(
+        (id) => at(city.graph.edges, id).twin !== null,
+      );
+      const streets = new Map<number, number>();
+      for (const id of edges) streets.set(street(id), (streets.get(street(id)) ?? 0) + 1);
+      expect(streets.size / edges.length).toBeGreaterThan(0.7);
+      expect(Math.max(...streets.values())).toBeLessThanOrEqual(5);
+    }
+  });
+
   it('never uses the highway when avoiding highways', () => {
     for (const id of walk('avoidHighways', 2, 3000)) {
       expect(['local', 'arterial']).toContain(at(city.graph.edges, id).type);

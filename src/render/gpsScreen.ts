@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { formatClock } from '../lib/format';
 import type { City } from '../sim/city/generateCity';
-import type { Polyline } from '../sim/geometry';
+import { angleDiff, type Polyline, type Rect } from '../sim/geometry';
 import type { Route } from '../sim/routing/route';
 import { SCREEN_SIZE } from './carInterior';
 
@@ -10,17 +10,25 @@ import { SCREEN_SIZE } from './carInterior';
  * ahead, the car arrow, and big text for the time left (the study timer).
  *
  * It's a 2D canvas used as a texture on the car's big centre screen. The city's roads
- * are traced into one Path2D once; each redraw only moves and rotates the view. Redrawn
- * a few times a second, which is plenty for a map and costs almost nothing.
+ * are drawn once into a large off-screen picture; each redraw only copies the part
+ * around the car, moved and rotated (about 4× cheaper than tracing every road again).
+ *
+ * Redrawn 30 times a second, so the map glides round in turns instead of stepping.
+ * The map also turns a moment behind the car, the way real navigation screens do,
+ * which irons out the last small wobbles of the heading.
  */
 
 const WIDTH = 512;
 const HEIGHT = 320;
 /** Screen pixels per meter: shows roughly 300 m around the car. */
 const SCALE = 0.85;
-const REDRAW_MS = 200;
+const REDRAW_MS = 1000 / 30;
+/** How quickly the map follows the car's heading (s); higher is calmer. */
+const TURN_TIME = 0.25;
 /** How much of the route ahead to draw (m). */
 const ROUTE_AHEAD = 1500;
+/** Pixels per meter of the off-screen road picture: a little sharper than the screen. */
+const ROADS_SCALE = 1;
 
 const COLORS = {
   background: '#141b26',
@@ -37,8 +45,12 @@ export class GpsScreen {
   private readonly canvas = document.createElement('canvas');
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: THREE.CanvasTexture;
-  private readonly roads = new Path2D();
+  /** Every road, drawn once, north up; `roadsArea` is the world area it covers. */
+  private readonly roads = document.createElement('canvas');
+  private readonly roadsArea: Rect;
   private lastDraw = -Infinity;
+  /** The heading the map is drawn at, easing toward the car's (radians). */
+  private shownHeading: number | null = null;
 
   constructor(city: City) {
     this.canvas.width = WIDTH;
@@ -46,10 +58,8 @@ export class GpsScreen {
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D is not available');
     this.ctx = ctx;
-    for (const edge of city.graph.edges) {
-      if (edge.twin === null || edge.id < edge.twin) trace(this.roads, edge.centerline);
-    }
-    for (const m of city.graph.movements) trace(this.roads, m.path);
+    this.roadsArea = city.bounds;
+    drawRoads(this.roads, city);
 
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.colorSpace = THREE.SRGBColorSpace;
@@ -75,7 +85,14 @@ export class GpsScreen {
     finalLeg: boolean,
   ): void {
     if (nowMs - this.lastDraw < REDRAW_MS) return;
+    const dt = Math.min(0.2, (nowMs - this.lastDraw) / 1000);
     this.lastDraw = nowMs;
+    this.shownHeading =
+      this.shownHeading === null
+        ? heading
+        : this.shownHeading +
+          angleDiff(this.shownHeading, heading) * (1 - Math.exp(-dt / TURN_TIME));
+    heading = this.shownHeading;
     const ctx = this.ctx;
     const car = route.sample(s).pos;
 
@@ -91,9 +108,12 @@ export class GpsScreen {
     ctx.translate(-car.x, -car.y);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = COLORS.road;
-    ctx.lineWidth = 9;
-    ctx.stroke(this.roads);
+    // The road picture is north up with y down; place it in world meters.
+    ctx.save();
+    const area = this.roadsArea;
+    ctx.transform(1 / ROADS_SCALE, 0, 0, -1 / ROADS_SCALE, area.minX, area.maxY);
+    ctx.drawImage(this.roads, 0, 0);
+    ctx.restore();
 
     const ahead = new Path2D();
     const end = Math.min(route.length, s + ROUTE_AHEAD);
@@ -138,6 +158,8 @@ export class GpsScreen {
   }
 
   dispose(): void {
+    // Lets the browser free the large road picture straight away.
+    this.roads.width = 0;
     this.texture.dispose();
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
@@ -146,4 +168,25 @@ export class GpsScreen {
 
 function trace(path: Path2D, line: Polyline): void {
   line.forEach((p, i) => (i === 0 ? path.moveTo(p.x, p.y) : path.lineTo(p.x, p.y)));
+}
+
+/** Draws every road of the city, north up, into `canvas` at ROADS_SCALE. */
+function drawRoads(canvas: HTMLCanvasElement, city: City): void {
+  const b = city.bounds;
+  canvas.width = Math.ceil((b.maxX - b.minX) * ROADS_SCALE);
+  canvas.height = Math.ceil((b.maxY - b.minY) * ROADS_SCALE);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(ROADS_SCALE, 0, 0, -ROADS_SCALE, -b.minX * ROADS_SCALE, b.maxY * ROADS_SCALE);
+  const path = new Path2D();
+  for (const edge of city.graph.edges) {
+    if (edge.twin === null || edge.id < edge.twin) trace(path, edge.centerline);
+  }
+  for (const m of city.graph.movements) trace(path, m.path);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = COLORS.road;
+  // 9 screen pixels wide, as before, in meters.
+  ctx.lineWidth = 9 / SCALE;
+  ctx.stroke(path);
 }

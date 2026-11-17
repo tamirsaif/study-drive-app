@@ -3,14 +3,16 @@ import { occupiedSpots } from '../city/props';
 import { at } from '../geometry';
 import type { ParkingSpot } from '../roads/types';
 import type { Rng } from '../rng';
+import { parkedFootprints, pathIsClear } from './clearance';
 import { aStar, pathTo, shortestTimesFrom, type EdgeFilter } from './pathfinding';
 import { chooseNextMovement, filterFor, RecentStreets, type RoutePreference } from './randomWalk';
 import {
   edgeSegment,
+  leavesLaneAt,
+  lotPath,
   movementSegment,
+  parkSegments,
   PULL_LENGTH,
-  PULL_SPEED,
-  pullInSegment,
   pullOutSegment,
   Route,
 } from './route';
@@ -37,7 +39,11 @@ export class RoutePlanner {
   readonly speeds: SpeedTable;
   private readonly recent: RecentStreets;
   private readonly allowed: EdgeFilter;
-  private readonly curbSpots: ParkingSpot[];
+  /** Free curb spots the car can pull out of, and ones it can pull into, cleanly. */
+  private readonly startSpots: ParkingSpot[];
+  private readonly endSpots: ParkingSpot[];
+  /** Normal-pace time from leaving the lane to standing in each end spot (s). */
+  private readonly parkTimes: Map<number, number>;
 
   private readonly city: City;
   private readonly preference: RoutePreference;
@@ -58,15 +64,17 @@ export class RoutePlanner {
     this.recent = new RecentStreets(city.graph.edges);
     this.allowed = filterFor(city, preference);
     this.viewDrive = city.scenery?.viewDrive ?? null;
-    // Lots need proper driveway paths, so trips use curb spots, and only free ones:
-    // spots with a parked car in them are never a start or a destination.
-    const taken = occupiedSpots(city.props);
-    this.curbSpots = city.parking.filter((s) => s.kind === 'curb' && !taken.has(s.id));
+    const usable = usableSpots(city);
+    this.startSpots = usable.startSpots;
+    this.parkTimes = usable.parkTimes;
+    // Decided once per trip: a lot trip may use lot bays as well as curb spots.
+    const lots = this.rng.fork('lot').chance(LOT_TRIP_SHARE);
+    this.endSpots = lots ? usable.endSpots : usable.endSpots.filter((s) => s.kind === 'curb');
   }
 
   /** Picks a random curb spot to start from and pulls out of it. */
   startFromRandomSpot(): ParkingSpot {
-    const spot = this.rng.pick(this.curbSpots);
+    const spot = this.rng.pick(this.startSpots);
     const edge = at(this.city.graph.edges, spot.edgeId);
     this.route.push(pullOutSegment(this.city, spot));
     this.pushEdge(spot.edgeId, spot.offset + PULL_LENGTH, edge.length, 0);
@@ -153,14 +161,14 @@ export class RoutePlanner {
       const times = shortestTimesFrom(this.city.graph, this.speeds, from, this.allowed);
       let best: ParkingSpot | null = null;
       let bestGap = Infinity;
-      for (const spot of this.curbSpots) {
+      for (const spot of this.endSpots) {
         if (spot.id === excludeSpot) continue;
         const reach = times.time[spot.edgeId] ?? Infinity;
         if (reach === Infinity) continue;
         const t =
           reach +
-          (spot.offset - PULL_LENGTH) / (this.speeds.edgeCruise[spot.edgeId] ?? 1) +
-          PULL_LENGTH / PULL_SPEED;
+          leavesLaneAt(spot) / (this.speeds.edgeCruise[spot.edgeId] ?? 1) +
+          (this.parkTimes.get(spot.id) ?? 0);
         const gap = t - remaining;
         if (Math.abs(gap) < Math.abs(bestGap)) {
           best = spot;
@@ -207,7 +215,7 @@ export class RoutePlanner {
     this.recent.visit(edgeId);
   }
 
-  /** Shortens the last road to just before the spot and pulls in. */
+  /** Shortens the last road to where the car leaves it, then parks. */
   private finishAt(spot: ParkingSpot): void {
     const last = this.lastEdge();
     this.route.replaceLast(
@@ -216,11 +224,70 @@ export class RoutePlanner {
         this.speeds,
         last.ref,
         last.from,
-        spot.offset - PULL_LENGTH,
+        leavesLaneAt(spot),
         last.entryLane,
         0,
       ),
     );
-    this.route.push(pullInSegment(this.city, spot));
+    for (const seg of parkSegments(this.city, spot)) this.route.push(seg);
   }
+}
+
+interface UsableSpots {
+  startSpots: ParkingSpot[];
+  endSpots: ParkingSpot[];
+  parkTimes: Map<number, number>;
+}
+
+const spotCache = new WeakMap<City, UsableSpots>();
+/**
+ * Share of trips that may end in a parking lot. The rest park at the curb, which is
+ * the more scenic ending, so lots stay an occasional change.
+ */
+const LOT_TRIP_SHARE = 0.3;
+/** A start spot leaves at least this much road before the next junction (m). */
+const START_ROOM = 18;
+/** Lot drives with a tighter turn than this (m) would look like a squeeze; skip them. */
+const MIN_LOT_TURN = 3.8;
+
+/**
+ * Spots a trip may start or end in. A spot must be free, and the drive out of it (or
+ * into it) must keep the car's body clear of the cars parked nearby: forward parking
+ * into a curb gap needs the spot behind it to be empty, like in real life, and a lot
+ * bay needs a clear way down the aisle and room on both sides.
+ *
+ * Trips start from curb spots only (backing out of a bay is a later job), and end in
+ * either kind.
+ */
+export function usableSpots(city: City): UsableSpots {
+  let spots = spotCache.get(city);
+  if (!spots) {
+    const taken = occupiedSpots(city.props);
+    const parked = parkedFootprints(city);
+    const free = city.parking.filter((s) => !taken.has(s.id));
+    const parkTimes = new Map<number, number>();
+    const endSpots = free.filter((s) => {
+      if (s.approach && lotPath(s).tightest < MIN_LOT_TURN) return false;
+      const segments = parkSegments(city, s);
+      if (!segments.every((seg) => pathIsClear(seg.path, parked))) return false;
+      parkTimes.set(
+        s.id,
+        segments.reduce((t, seg) => t + seg.time, 0),
+      );
+      return true;
+    });
+    spots = {
+      // Pulling out right before a junction would leave no time to signal for it.
+      startSpots: free.filter(
+        (s) =>
+          s.kind === 'curb' &&
+          at(city.graph.edges, s.edgeId).length - s.offset - PULL_LENGTH >= START_ROOM &&
+          pathIsClear(pullOutSegment(city, s).path, parked),
+      ),
+      endSpots,
+      parkTimes,
+    };
+    spotCache.set(city, spots);
+  }
+  return spots;
 }

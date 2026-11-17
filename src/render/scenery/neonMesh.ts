@@ -12,6 +12,10 @@ import { FaceBuilder, facingVector, type UvRect } from './faceBuilder';
  * All signs are one mesh, drawn additively (light adds up). Each one breathes slowly,
  * on its own rhythm, and never flashes. Adapted from the night street lab
  * (src/lab/street/neon.ts).
+ *
+ * By day the glow is off, but the sign still reads: a second, ordinary (opaque) face
+ * shows the unlit glass tubes in their colour on the dark board, lit by the daylight,
+ * the way a real neon sign looks at noon.
  */
 
 export const NEON_COLORS = ['#ff2bd6', '#1ee8ff', '#ffb020', '#ff3048', '#9d6bff'].map(
@@ -115,7 +119,47 @@ export function buildNeon(signs: readonly NeonSign[], groundHeight: number): Neo
     transparent: true,
     fog: true,
   });
-  const glow = new THREE.Mesh(faces.geometry(), material);
+  const dayUniforms = {
+    uAtlas: { value: atlas },
+    uDaylight: { value: 1 },
+    ...THREE.UniformsLib.fog,
+  };
+  const dayMaterial = new THREE.ShaderMaterial({
+    uniforms: dayUniforms,
+    vertexShader: /* glsl */ `
+      attribute vec3 color;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      #include <fog_pars_vertex>
+      void main() {
+        vUv = uv;
+        vColor = color;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uAtlas;
+      uniform float uDaylight;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      #include <fog_pars_fragment>
+      void main() {
+        vec2 tube = texture2D(uAtlas, vUv).rg;
+        // Coloured glass where the tubes run, a dark board elsewhere.
+        float glass = smoothstep(0.15, 0.55, tube.r + 0.35 * tube.g);
+        vec3 board = vec3(0.035, 0.037, 0.045);
+        vec3 tint = mix(vColor, vec3(1.0), 0.25) * 0.75;
+        gl_FragColor = vec4(mix(board, tint, glass) * uDaylight, 1.0);
+        #include <fog_fragment>
+      }`,
+    fog: true,
+  });
+  // Both faces share one geometry; the glow is drawn after, adding its light on top.
+  const faceGeometry = faces.geometry();
+  const dayFace = new THREE.Mesh(faceGeometry, dayMaterial);
+  dayFace.name = 'neon-day';
+  const glow = new THREE.Mesh(faceGeometry, material);
   glow.name = 'neon';
   glow.renderOrder = 2;
   const panelMaterial = new THREE.MeshLambertMaterial({ color: '#101116' });
@@ -123,20 +167,23 @@ export function buildNeon(signs: readonly NeonSign[], groundHeight: number): Neo
   backing.name = 'neon-panels';
 
   const group = new THREE.Group();
-  group.add(backing, glow);
+  group.add(backing, dayFace, glow);
   return {
     group,
     setNight(night) {
       uniforms.uNight.value = night;
       glow.visible = night > 0.05;
+      // Unlit tubes catch the daylight; after dark they fade into the board.
+      dayUniforms.uDaylight.value = 1 - 0.85 * night;
     },
     update(time) {
       uniforms.uTime.value = time;
     },
     dispose() {
       atlas.dispose();
-      glow.geometry.dispose();
+      faceGeometry.dispose();
       material.dispose();
+      dayMaterial.dispose();
       backing.geometry.dispose();
       panelMaterial.dispose();
     },

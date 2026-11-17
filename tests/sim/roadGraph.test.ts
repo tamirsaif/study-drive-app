@@ -124,7 +124,7 @@ describe.each(SEEDS)('road graph (seed %s)', (seed) => {
     const ramps = edges.filter((e) => e.type === 'ramp');
     expect(ramps).toHaveLength(city.interchanges.length * 4);
     expect(highway).toHaveLength(city.interchanges.length * 4);
-    expect(highway.every((e) => e.speedLimit === 80 / 3.6)).toBe(true);
+    expect(highway.every((e) => e.speedLimit === 90 / 3.6)).toBe(true);
     // Each side of the highway is a closed one-way loop: follow straight-on movements.
     const startEdge = at(highway, 0);
     let current = startEdge;

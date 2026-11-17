@@ -3,6 +3,7 @@ import { useStore } from 'zustand';
 import { formatClock } from '../lib/format';
 import type { Session } from '../state/session';
 import { driveStore } from '../state/store';
+import { FullMap } from './FullMap';
 
 /** The controls fade out this long after the mouse stops moving (ms). */
 const HIDE_AFTER = 3000;
@@ -19,7 +20,7 @@ const PHASE_LABELS = {
 /**
  * The controls while driving. Hidden by default so nothing distracts from studying;
  * moving the mouse brings them back. Shortcuts: Space pause, F fullscreen, M mute,
- * C camera.
+ * G map, C camera.
  */
 export function DriveOverlay({ session }: { session: Session }) {
   const paused = useStore(session.store, (s) => s.paused);
@@ -27,6 +28,7 @@ export function DriveOverlay({ session }: { session: Session }) {
   const status = useStore(driveStore);
   const [visible, setVisible] = useState(true);
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
   const hideTimer = useRef<number | undefined>(undefined);
 
   // Show on mouse movement, hide again after a few quiet seconds.
@@ -63,6 +65,8 @@ export function DriveOverlay({ session }: { session: Session }) {
         toggleFullscreen();
       } else if (e.key === 'm' || e.key === 'M') {
         session.updateSettings({ muted: !session.store.getState().settings.muted });
+      } else if (e.key === 'g' || e.key === 'G') {
+        setMapOpen((open) => !open);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -73,6 +77,7 @@ export function DriveOverlay({ session }: { session: Session }) {
 
   return (
     <>
+      {mapOpen && <FullMap session={session} onClose={() => setMapOpen(false)} />}
       {paused && (
         <div className="paused">
           <div>Paused</div>
@@ -94,6 +99,9 @@ export function DriveOverlay({ session }: { session: Session }) {
             onClick={() => (confirmEnd ? session.endTrip() : setConfirmEnd(true))}
           >
             {confirmEnd ? 'Really end?' : 'End trip'}
+          </button>
+          <button type="button" onClick={() => setMapOpen((open) => !open)}>
+            {mapOpen ? 'Hide map' : 'Map'}
           </button>
           <button type="button" onClick={toggleFullscreen}>
             Fullscreen
@@ -118,7 +126,7 @@ export function DriveOverlay({ session }: { session: Session }) {
           />
         </label>
         <div className="overlay-hint">
-          Space pause · F fullscreen · M mute · C{' '}
+          Space pause · F fullscreen · M mute · G map · C{' '}
           {status.cameraMode === 'driver' ? 'chase' : 'driver'} view · drag to look around
         </div>
       </div>

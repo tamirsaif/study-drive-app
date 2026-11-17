@@ -153,3 +153,50 @@ export const rectCenter = (r: Rect): Vec2 => ({
   x: (r.minX + r.maxX) / 2,
   y: (r.minY + r.maxY) / 2,
 });
+
+/**
+ * Rounds the corners of a path of straight lines into circular arcs, like a car
+ * turning at each corner. `radii[i]` is the wished radius at corner i (the inner
+ * points). Where two corners are too close for their full arcs, both shrink to fit.
+ * Returns the smooth path and the tightest radius actually used.
+ */
+export function roundCorners(
+  corners: Polyline,
+  radii: readonly number[],
+): { path: Polyline; tightest: number } {
+  const points = corners.filter((p, i) => i === 0 || distance(p, at(corners, i - 1)) > 1e-6);
+  const path: Polyline = [at(points, 0)];
+  let tightest = Infinity;
+  const last = points.length - 1;
+  for (let i = 1; i < last; i++) {
+    const a = at(points, i - 1);
+    const p = at(points, i);
+    const b = at(points, i + 1);
+    const d1 = normalize(sub(p, a));
+    const d2 = normalize(sub(b, p));
+    const turn = Math.acos(Math.max(-1, Math.min(1, dot(d1, d2))));
+    if (turn < 1e-3) continue; // straight on: no corner
+    // Each straight piece is shared by the corners at its two ends.
+    const before = distance(a, p) * (i === 1 ? 1 : 0.5);
+    const after = distance(p, b) * (i === last - 1 ? 1 : 0.5);
+    const wanted = (radii[i - 1] ?? radii[radii.length - 1] ?? 5) * Math.tan(turn / 2);
+    const tangent = Math.min(wanted, before, after);
+    const radius = tangent / Math.tan(turn / 2);
+    tightest = Math.min(tightest, radius);
+    const start = sub(p, scale(d1, tangent));
+    const left = cross(d1, d2) > 0;
+    const normal = left ? { x: -d1.y, y: d1.x } : { x: d1.y, y: -d1.x };
+    const centre = add(start, scale(normal, radius));
+    const from = Math.atan2(start.y - centre.y, start.x - centre.x);
+    const steps = Math.max(2, Math.ceil(turn / ARC_STEP));
+    for (let k = 0; k <= steps; k++) {
+      const angle = from + (left ? 1 : -1) * turn * (k / steps);
+      path.push({ x: centre.x + Math.cos(angle) * radius, y: centre.y + Math.sin(angle) * radius });
+    }
+  }
+  path.push(at(points, last));
+  return { path, tightest };
+}
+
+/** Arcs from roundCorners are drawn with a point every this many radians (about 6°). */
+const ARC_STEP = 0.1;

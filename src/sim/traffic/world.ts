@@ -389,6 +389,12 @@ export class TrafficWorld {
     if (seg.kind === 'pullOut' && share > 0.5) {
       return { tracks: [lane], u: spot.offset + PULL_LENGTH * share };
     }
+    if (seg.kind === 'pullIn' && spot.approach) {
+      // Turning into a lot: still in the lane for the first few meters of the driveway turn.
+      return seg.turn === 'right' && local < PULL_LENGTH / 2
+        ? { tracks: [lane], u: spot.offset + local }
+        : null;
+    }
     if (seg.kind === 'pullIn' && share < 0.5) {
       return { tracks: [lane], u: spot.offset - PULL_LENGTH * (1 - share) };
     }

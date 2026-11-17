@@ -1,4 +1,4 @@
-import { angleDiff, distance, headingOf, sub, type Vec2 } from '../geometry';
+import { angleDiff, type Vec2 } from '../geometry';
 import type { Route } from '../routing/route';
 
 /**
@@ -20,10 +20,16 @@ export interface VehiclePose {
   pitch: number;
 }
 
-/** Heading is measured between points this far behind and ahead (m). */
-const HEADING_WINDOW = 2;
-/** Curvature is measured over this distance on each side (m). */
-const CURVE_WINDOW = 3;
+/**
+ * The heading is the average road direction over this far behind and ahead (m).
+ * Route lines are chains of straight pieces (highway curves use pieces about 8 m
+ * long), so the window must be longer than one piece to round off every corner.
+ */
+const HEADING_WINDOW = 6;
+/** Points sampled across that window; more points give a smoother average. */
+const HEADING_SAMPLES = 13;
+/** Curvature is the change of that smoothed heading over this distance on each side (m). */
+const CURVE_WINDOW = 4;
 /** The driver looks this far ahead, plus one second of travel (m). */
 const LOOK_AHEAD = 12;
 
@@ -37,42 +43,62 @@ const MAX_WHEEL_ANGLE = 3 * Math.PI;
 /**
  * The car's pose at distance s along the route.
  *
- * Route lines are chains of short straight pieces, so the raw direction "ticks" at
- * every point. Measuring the heading between points 2 m behind and 2 m ahead smooths
- * that out, so the camera never shakes.
+ * Route lines are chains of short straight pieces, so the raw direction jumps at every
+ * point where two pieces meet. Taken directly, the steering wheel would twitch left and
+ * back at each joint of a long bend. Instead the heading is a weighted average of the
+ * road direction around the car (a triangle filter: nearby road counts most), which
+ * turns a chain of straight pieces into one smooth, steady turn. The curvature, and so
+ * the steering wheel, comes from how that smoothed heading changes.
  */
 export function poseAt(route: Route, s: number, speed: number): VehiclePose {
   const length = route.length;
-  const at = (d: number): Vec2 => route.sample(Math.min(length, Math.max(0, d))).pos;
-  const pos = at(s);
-
-  const behind = at(s - HEADING_WINDOW);
-  const ahead = at(s + HEADING_WINDOW);
-  const heading =
-    distance(behind, ahead) > 0.01 ? headingOf(sub(ahead, behind)) : route.sample(s).heading;
-
-  const a = at(s - CURVE_WINDOW);
-  const b = at(s + CURVE_WINDOW);
-  const span = distance(a, pos) + distance(pos, b);
+  const clampS = (d: number): number => Math.min(length, Math.max(0, d));
+  const pos = route.sample(clampS(s)).pos;
+  const heading = smoothHeading(route, s);
   const curvature =
-    distance(a, pos) > 0.01 && distance(pos, b) > 0.01 && span > 0
-      ? (2 * angleDiff(headingOf(sub(pos, a)), headingOf(sub(b, pos)))) / span
-      : 0;
+    angleDiff(smoothHeading(route, s - CURVE_WINDOW), smoothHeading(route, s + CURVE_WINDOW)) /
+    (2 * CURVE_WINDOW);
 
   // Slope from the road height just behind and ahead of the car.
-  const clampS = (d: number): number => Math.min(length, Math.max(0, d));
-  const h0 = route.heightAt(clampS(s - HEADING_WINDOW));
-  const h1 = route.heightAt(clampS(s + HEADING_WINDOW));
-  const run = clampS(s + HEADING_WINDOW) - clampS(s - HEADING_WINDOW);
+  const h0 = route.heightAt(clampS(s - 2));
+  const h1 = route.heightAt(clampS(s + 2));
+  const run = clampS(s + 2) - clampS(s - 2);
   return {
     pos,
     heading,
     speed,
     curvature,
-    lookAhead: at(s + LOOK_AHEAD + speed),
+    lookAhead: route.sample(clampS(s + LOOK_AHEAD + speed)).pos,
     height: route.heightAt(clampS(s)),
     pitch: run > 0 ? Math.atan2(h1 - h0, run) : 0,
   };
+}
+
+/**
+ * Triangle-weighted average of the road direction around distance s. Each sample is a
+ * short chord (the step between two nearby points), not the direction of the piece
+ * under it: a chord is the same at any spot on a straight piece, and a leftover piece
+ * a few centimetres long can't tip it sideways.
+ */
+function smoothHeading(route: Route, s: number): number {
+  const length = route.length;
+  const point = (d: number): Vec2 => route.sample(Math.min(length, Math.max(0, d))).pos;
+  const half = (HEADING_SAMPLES - 1) / 2;
+  const step = HEADING_WINDOW / half;
+  let x = 0;
+  let y = 0;
+  let prev = point(s - HEADING_WINDOW - step / 2);
+  for (let k = 0; k < HEADING_SAMPLES; k++) {
+    const next = point(s + (k - half) * step + step / 2);
+    const weight = 1 - Math.abs(k - half) / (half + 1);
+    x += (next.x - prev.x) * weight;
+    y += (next.y - prev.y) * weight;
+    prev = next;
+  }
+  // At the very ends of the route all points coincide; fall back to the piece itself.
+  return Math.hypot(x, y) > 1e-6
+    ? Math.atan2(y, x)
+    : route.sample(Math.min(length, Math.max(0, s))).heading;
 }
 
 /**

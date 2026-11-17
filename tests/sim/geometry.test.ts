@@ -4,6 +4,7 @@ import {
   offsetPolyline,
   pointAlong,
   polylineLength,
+  roundCorners,
   slicePolyline,
   vec,
 } from '../../src/sim/geometry';
@@ -38,5 +39,20 @@ describe('geometry', () => {
   it('measures signed angles the short way round', () => {
     expect(angleDiff(0, Math.PI / 2)).toBeCloseTo(Math.PI / 2);
     expect(angleDiff(Math.PI - 0.1, -Math.PI + 0.1)).toBeCloseTo(0.2);
+  });
+
+  it('rounds corners into arcs of the wished radius, keeping both ends', () => {
+    const { path, tightest } = roundCorners(lShape, [4]);
+    expect(path[0]).toEqual(vec(0, 0));
+    expect(path[path.length - 1]).toEqual(vec(10, 10));
+    expect(tightest).toBeCloseTo(4);
+    // Every arc point is 4 m from the circle's centre at (6, 4).
+    for (const p of path.slice(1, -1)) expect(Math.hypot(p.x - 6, p.y - 4)).toBeCloseTo(4);
+  });
+
+  it('shrinks the arcs when corners are too close for them', () => {
+    const zigzag = [vec(0, 0), vec(10, 0), vec(10, 3), vec(20, 3)];
+    const { tightest } = roundCorners(zigzag, [5, 5]);
+    expect(tightest).toBeCloseTo(1.5);
   });
 });

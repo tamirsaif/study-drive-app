@@ -84,12 +84,22 @@ export interface ParkingSpot {
   kind: 'curb' | 'lot';
   /** The edge you drive along to reach the spot (for a lot, the edge with its entrance). */
   edgeId: number;
-  /** Meters along that edge (lane 0) where the car leaves the road. */
+  /**
+   * Meters along that edge (lane 0): for a curb spot, where the spot is (the car
+   * leaves the lane PULL_LENGTH before it); for a lot spot, where the turn into the
+   * driveway starts.
+   */
   offset: number;
   pos: Vec2;
   /** Direction the parked car faces, in radians (0 = east, PI/2 = north). */
   heading: number;
   lotId: number | null;
+  /**
+   * Lot spots only: the corners of the drive from the street lane to the spot (into
+   * the driveway, along the front aisle, down a row's aisle, into the spot). The
+   * route rounds them into curves. null for curb spots.
+   */
+  approach: Vec2[] | null;
 }
 
 export interface ParkingLot {
@@ -100,4 +110,6 @@ export interface ParkingLot {
   /** Where the driveway meets the lot. */
   entrance: Vec2;
   spots: number[];
+  /** The driving aisles, as centre lines (for drawing the painted arrows and lines). */
+  aisles: Array<[Vec2, Vec2]>;
 }

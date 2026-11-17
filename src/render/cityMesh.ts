@@ -3,13 +3,18 @@ import type { BlockUse, District } from '../sim/city/districts';
 import type { LandmarkKind } from '../sim/city/landmarks';
 import type { City } from '../sim/city/generateCity';
 import {
+  add,
   distance,
+  fromHeading,
   offsetPolyline,
   polylineLength,
   slicePolyline,
   type Polyline,
   type Rect,
+  scale,
+  sub,
 } from '../sim/geometry';
+import { LOT_SPOT_DEPTH, LOT_SPOT_WIDTH } from '../sim/roads/parking';
 import { bridgeHeight } from '../sim/roads/bridges';
 import { halfWidth, LANE_WIDTH, SIDEWALK_WIDTH } from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
@@ -59,6 +64,13 @@ const Y = { ground: 0, patch: 0.015, road: 0.02, turn: 0.025, marking: 0.04 } as
 const SIDEWALK_HEIGHT = 0.15;
 const LOT_SURFACE = 0.02;
 const BUILDING_BASE = SIDEWALK_HEIGHT + LOT_SURFACE;
+/** Car parks sit at road level (cars drive in), just above the road surface (m). */
+const CAR_PARK_TOP = 0.03;
+/** The gap left in the sidewalk for a car park's driveway (m). */
+const DRIVEWAY_WIDTH = 8;
+/** Painted bay lines: width, and how high above the car park surface (m). */
+const BAY_LINE_HALF_WIDTH = 0.06;
+const BAY_LINE_Y = CAR_PARK_TOP + 0.012;
 
 const DASH = 3;
 const DASH_GAP = 6;
@@ -334,7 +346,29 @@ function laneMarkings(city: City): THREE.Mesh {
       }
     }
   }
+  bayLines(city, mesh);
   return mesh.build();
+}
+
+/** White lines between the bays of each car park, like real painted parking lines. */
+function bayLines(city: City, mesh: FlatMesh): void {
+  for (const lot of city.lots) {
+    for (const id of lot.spots) {
+      const spot = city.parking[id];
+      if (!spot) continue;
+      const along = fromHeading(spot.heading);
+      const across = fromHeading(spot.heading + Math.PI / 2);
+      // Both side lines of the bay; neighbours share one, drawn twice in the same place.
+      for (const side of [-1, 1]) {
+        const mid = add(spot.pos, scale(across, (side * LOT_SPOT_WIDTH) / 2));
+        const line = [
+          sub(mid, scale(along, LOT_SPOT_DEPTH / 2 - 0.15)),
+          add(mid, scale(along, LOT_SPOT_DEPTH / 2 - 0.15)),
+        ];
+        mesh.ribbon(line, -BAY_LINE_HALF_WIDTH, BAY_LINE_HALF_WIDTH, BAY_LINE_Y, '#e9e9e4');
+      }
+    }
+  }
 }
 
 function dashes(
@@ -353,15 +387,16 @@ function dashes(
   }
 }
 
-/** Raised sidewalks around every block, with the lot surface (plaza, park, car park) on top. */
+/**
+ * Raised sidewalks around every block, with the lot surface (plaza, park) on top.
+ * Car parks are different: their surface is at road level, so cars drive straight in,
+ * and their sidewalk has a gap where the driveway crosses it.
+ */
 function blockSlabs(city: City): THREE.Group {
   const box = new THREE.BoxGeometry(1, 1, 1);
-  const count = city.blocks.length;
-  const sidewalks = new THREE.InstancedMesh(box, new THREE.MeshLambertMaterial(), count);
-  const lots = new THREE.InstancedMesh(box.clone(), new THREE.MeshLambertMaterial(), count);
-  const matrix = new THREE.Matrix4();
-  const color = new THREE.Color();
-  city.blocks.forEach((block, i) => {
+  const slabs: Array<{ rect: Rect; top: number }> = [];
+  const surfaces: Array<{ rect: Rect; bottom: number; top: number; color: string }> = [];
+  city.blocks.forEach((block) => {
     const r = block.lot;
     const outer: Rect = {
       minX: r.minX - SIDEWALK_WIDTH,
@@ -369,17 +404,97 @@ function blockSlabs(city: City): THREE.Group {
       minY: r.minY - SIDEWALK_WIDTH,
       maxY: r.maxY + SIDEWALK_WIDTH,
     };
-    sidewalks.setMatrixAt(i, boxMatrix(matrix, outer, 0, SIDEWALK_HEIGHT));
-    sidewalks.setColorAt(i, color.set(SIDEWALK_COLOR));
-    lots.setMatrixAt(i, boxMatrix(matrix, r, SIDEWALK_HEIGHT, BUILDING_BASE));
     const surface = block.use === 'landmark' ? (block.landmark ?? 'plaza') : block.use;
-    lots.setColorAt(i, color.set(LOT_COLORS[surface]));
+    const color = LOT_COLORS[surface];
+    const lot = city.lots.find((l) => l.blockId === block.id);
+    if (!lot) {
+      slabs.push({ rect: outer, top: SIDEWALK_HEIGHT });
+      surfaces.push({ rect: r, bottom: SIDEWALK_HEIGHT, top: BUILDING_BASE, color });
+      return;
+    }
+    for (const rect of sidewalkRing(outer, r, lot.entrance))
+      slabs.push({ rect, top: SIDEWALK_HEIGHT });
+    surfaces.push({ rect: r, bottom: 0, top: CAR_PARK_TOP, color });
+    // The driveway itself: a strip of car park surface through the sidewalk gap.
+    surfaces.push({
+      rect: drivewayRect(outer, r, lot.entrance),
+      bottom: 0,
+      top: CAR_PARK_TOP,
+      color,
+    });
+  });
+
+  const sidewalks = new THREE.InstancedMesh(box, new THREE.MeshLambertMaterial(), slabs.length);
+  const lots = new THREE.InstancedMesh(
+    box.clone(),
+    new THREE.MeshLambertMaterial(),
+    surfaces.length,
+  );
+  const matrix = new THREE.Matrix4();
+  const color = new THREE.Color();
+  slabs.forEach(({ rect, top }, i) => {
+    sidewalks.setMatrixAt(i, boxMatrix(matrix, rect, 0, top));
+    sidewalks.setColorAt(i, color.set(SIDEWALK_COLOR));
+  });
+  surfaces.forEach(({ rect, bottom, top, color: c }, i) => {
+    lots.setMatrixAt(i, boxMatrix(matrix, rect, bottom, top));
+    lots.setColorAt(i, color.set(c));
   });
   sidewalks.receiveShadow = true;
   lots.receiveShadow = true;
   const group = new THREE.Group();
   group.add(sidewalks, lots);
   return group;
+}
+
+/** Which side of the lot the driveway is on: the side nearest the entrance point. */
+function drivewaySide(
+  r: Rect,
+  entrance: { x: number; y: number },
+): 'minX' | 'maxX' | 'minY' | 'maxY' {
+  const gaps = {
+    minX: Math.abs(entrance.x - r.minX),
+    maxX: Math.abs(entrance.x - r.maxX),
+    minY: Math.abs(entrance.y - r.minY),
+    maxY: Math.abs(entrance.y - r.maxY),
+  };
+  return (Object.keys(gaps) as Array<keyof typeof gaps>).reduce((a, b) =>
+    gaps[a] <= gaps[b] ? a : b,
+  );
+}
+
+/** The sidewalk round a car park as four strips, the driveway side split in two. */
+function sidewalkRing(outer: Rect, r: Rect, entrance: { x: number; y: number }): Rect[] {
+  const strips: Record<'minX' | 'maxX' | 'minY' | 'maxY', Rect> = {
+    minY: { minX: outer.minX, maxX: outer.maxX, minY: outer.minY, maxY: r.minY },
+    maxY: { minX: outer.minX, maxX: outer.maxX, minY: r.maxY, maxY: outer.maxY },
+    minX: { minX: outer.minX, maxX: r.minX, minY: r.minY, maxY: r.maxY },
+    maxX: { minX: r.maxX, maxX: outer.maxX, minY: r.minY, maxY: r.maxY },
+  };
+  const side = drivewaySide(r, entrance);
+  const out = (Object.keys(strips) as Array<keyof typeof strips>)
+    .filter((k) => k !== side)
+    .map((k) => strips[k]);
+  const strip = strips[side];
+  const half = DRIVEWAY_WIDTH / 2;
+  if (side === 'minY' || side === 'maxY') {
+    out.push({ ...strip, maxX: entrance.x - half }, { ...strip, minX: entrance.x + half });
+  } else {
+    out.push({ ...strip, maxY: entrance.y - half }, { ...strip, minY: entrance.y + half });
+  }
+  return out.filter((q) => q.maxX - q.minX > 0.01 && q.maxY - q.minY > 0.01);
+}
+
+/** The gap in the sidewalk where the driveway crosses it. */
+function drivewayRect(outer: Rect, r: Rect, entrance: { x: number; y: number }): Rect {
+  const side = drivewaySide(r, entrance);
+  const half = DRIVEWAY_WIDTH / 2;
+  const across = { minX: entrance.x - half, maxX: entrance.x + half };
+  const down = { minY: entrance.y - half, maxY: entrance.y + half };
+  if (side === 'minY') return { ...across, minY: outer.minY, maxY: r.minY };
+  if (side === 'maxY') return { ...across, minY: r.maxY, maxY: outer.maxY };
+  if (side === 'minX') return { ...down, minX: outer.minX, maxX: r.minX };
+  return { ...down, minX: r.maxX, maxX: outer.maxX };
 }
 
 /**

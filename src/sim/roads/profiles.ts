@@ -32,17 +32,17 @@ export interface RoadProfile {
 
 export const PROFILES: Record<RoadType, RoadProfile> = {
   local: {
-    speedLimit: kmh(40),
+    speedLimit: kmh(45),
     lanes: 1,
     medianHalf: 0,
     edgeExtra: PARKING_STRIP_WIDTH,
     oneWay: false,
   },
-  arterial: { speedLimit: kmh(50), lanes: 2, medianHalf: 0.5, edgeExtra: 0.6, oneWay: false },
+  arterial: { speedLimit: kmh(60), lanes: 2, medianHalf: 0.5, edgeExtra: 0.6, oneWay: false },
   // Each highway side is one-way, but both sides share the ring's centerline like a
   // two-way road, which places them on either side of a 4 m median.
-  highway: { speedLimit: kmh(80), lanes: 2, medianHalf: 2, edgeExtra: 1.5, oneWay: false },
-  ramp: { speedLimit: kmh(50), lanes: 1, medianHalf: 0, edgeExtra: 1, oneWay: true },
+  highway: { speedLimit: kmh(90), lanes: 2, medianHalf: 2, edgeExtra: 1.5, oneWay: false },
+  ramp: { speedLimit: kmh(55), lanes: 1, medianHalf: 0, edgeExtra: 1, oneWay: true },
 };
 
 /** Sideways offset of each lane from the centerline, index 0 = curb lane. */

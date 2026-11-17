@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Landmark } from '../sim/city/landmarks';
 import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
 import { toWorld } from './coords';
+import { buildFountainWater } from './fountainWater';
 
 /**
  * The landmarks placed in the map editor, built from simple shapes. All the still
@@ -59,6 +60,7 @@ export function buildLandmarks(
     parts.set(part, list);
   };
   const wheels: THREE.Group[] = [];
+  const fountains: Array<{ radius: number; place: THREE.Matrix4 }> = [];
 
   for (const l of landmarks) {
     const [x, , z] = toWorld(l.center);
@@ -72,6 +74,7 @@ export function buildLandmarks(
     switch (l.kind) {
       case 'plaza':
         plaza(l, put);
+        fountains.push({ radius: l.size.x / 2, place });
         break;
       case 'tower':
         landmarkTower(l, put);
@@ -101,14 +104,20 @@ export function buildLandmarks(
     for (const g of list) g.dispose();
   }
 
+  // The fountains' running water: one see-through mesh for all of them.
+  const water = fountains.length > 0 ? buildFountainWater(fountains) : null;
+  if (water) group.add(water.mesh);
+
   let night = 0;
   return {
     group,
     setNight(value) {
       night = value;
       tower.setNight(value);
+      water?.setNight(value);
     },
     update(time) {
+      water?.update(time);
       const breath =
         1 - BREATH_DEPTH * (0.5 + 0.5 * Math.sin((time * 2 * Math.PI) / BREATH_SECONDS));
       for (const m of neonMaterials) m.emissiveIntensity = night * 1.6 * breath;
@@ -120,6 +129,7 @@ export function buildLandmarks(
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
       for (const m of Object.values(materials)) m.dispose();
+      water?.dispose();
     },
   };
 }
@@ -147,11 +157,14 @@ function ring(rx: number, rz: number, tube: number, y: number): THREE.BufferGeom
 /** A round fountain: a stone basin with water, a column, and a cyan rim at night. */
 function plaza(l: Landmark, put: Put): void {
   const r = l.size.x / 2;
-  put('concrete', ellipse(r, r, 0.6));
-  put('water', ellipse(r * 0.88, r * 0.88, 0.05, 0.5));
+  // A low basin floor, the pool's surface just below a rounded stone lip (so the
+  // water shows), a central bowl and a column (see fountainWater.ts for the water).
+  put('concrete', ellipse(r, r, 0.3));
+  put('water', ellipse(r * 0.93, r * 0.93, 0.2, 0.3));
+  put('concrete', ring(r * 0.96, r * 0.96, 0.3, 0.5));
   put('concrete', ellipse(r * 0.25, r * 0.25, 1.4, 0.5));
   put('concrete', ellipse(r * 0.12, r * 0.12, 1.6, 1.9));
-  put('neonCyan', ring(r, r, 0.08, 0.62));
+  put('neonCyan', ring(r * 0.96, r * 0.96, 0.08, 0.81));
   // Four low benches round the basin.
   for (let k = 0; k < 4; k++) {
     const a = (k * Math.PI) / 2 + Math.PI / 4;

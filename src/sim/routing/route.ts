@@ -8,8 +8,10 @@ import {
   pointAlong,
   polylineLength,
   rightOf,
+  roundCorners,
   sampleCubicBezier,
   scale,
+  slicePolyline,
   sub,
   type Polyline,
   type Vec2,
@@ -56,6 +58,12 @@ export interface RouteSegment {
 export const PULL_LENGTH = 12;
 /** Speed for pulling in and out of a spot. */
 export const PULL_SPEED = 3;
+/** Driving speed inside a parking lot: walking pace plus a little (m/s). */
+export const LOT_SPEED = 3.5;
+/** Turning radii in a lot (m): off the street, along the aisles, into the spot. */
+const LOT_TURN_RADII = [6.5, 5, 5, 5, 5.5];
+/** The turn signal for the lot's driveway stays on until this far into the drive (m). */
+const LOT_SIGNAL_LENGTH = 14;
 /** Resample edges every few meters so lane changes come out smooth. */
 const EDGE_SAMPLE_STEP = 4;
 
@@ -224,6 +232,61 @@ export function pullOutSegment(city: City, spot: ParkingSpot): RouteSegment {
   const lane = at(at(city.graph.edges, spot.edgeId).laneCenterlines, 0);
   const end = pointAlong(lane, spot.offset + PULL_LENGTH);
   return pullSegment('pullOut', spot.id, spot.pos, fromHeading(spot.heading), end.pos, end.dir);
+}
+
+/**
+ * Where the car leaves the street lane to park: PULL_LENGTH before a curb spot, or
+ * where the turn into a lot's driveway starts (meters along the spot's edge).
+ */
+export const leavesLaneAt = (spot: ParkingSpot): number =>
+  spot.approach ? spot.offset : spot.offset - PULL_LENGTH;
+
+/**
+ * The pieces that take the car from the street lane into the spot. A curb spot is one
+ * gentle curve. A lot spot is two: the turn into the driveway (signalling right),
+ * then the slow drive along the aisles and into the bay.
+ */
+export function parkSegments(city: City, spot: ParkingSpot): RouteSegment[] {
+  if (!spot.approach) return [pullInSegment(city, spot)];
+  const { path } = lotPath(spot);
+  const total = polylineLength(path);
+  const cut = Math.min(LOT_SIGNAL_LENGTH, total / 2);
+  return [
+    lotSegment(spot.id, slicePolyline(path, 0, cut), 'right', false),
+    lotSegment(spot.id, slicePolyline(path, cut, total), null, true),
+  ];
+}
+
+/** The smooth drive into a lot spot, and the tightest turn on it (m). */
+export function lotPath(spot: ParkingSpot): { path: Polyline; tightest: number } {
+  if (!spot.approach) throw new Error('Not a lot spot');
+  return roundCorners(spot.approach, LOT_TURN_RADII);
+}
+
+function lotSegment(
+  spotId: number,
+  path: Polyline,
+  turn: TurnKind | null,
+  stops: boolean,
+): RouteSegment {
+  const length = polylineLength(path);
+  return {
+    kind: 'pullIn',
+    ref: spotId,
+    path,
+    length,
+    cruise: LOT_SPEED,
+    // The last piece ends at rest, which adds about v / (2a) over driving through.
+    time: length / LOT_SPEED + (stops ? LOT_SPEED / 2 : 0),
+    max: LOT_SPEED + 1,
+    from: 0,
+    to: length,
+    entryLane: 0,
+    exitLane: 0,
+    turn,
+    elevated: false,
+    peak: 0,
+  };
 }
 
 /** Curve from the curb lane into the spot, starting PULL_LENGTH before it. */

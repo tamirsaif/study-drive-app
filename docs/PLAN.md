@@ -142,7 +142,7 @@ Eight systems make up the app. The route planner and pacing system is the heart 
 ### 1. City layout and road network
 
 - **Grid city from a seed.** Start with a grid of blocks, for example 16 × 16 blocks of about 80 m each, which is roughly 1.3 km across. Randomly remove some road segments and merge some blocks so it doesn't look like a perfect grid. Assign districts (downtown with tall buildings in the middle, shops and apartments around it, houses and a park near the edge).
-- **Highway ring.** A divided highway loop around the city with 4–6 on-ramps and off-ramps. Higher speed limit (80 km/h vs 40–50 km/h in the city).
+- **Highway ring.** A divided highway loop around the city with 4–6 on-ramps and off-ramps. Higher speed limit (90 km/h vs 45–60 km/h in the city).
 - **Road graph.** Nodes are intersections and ramp points. Edges are road segments with: length in meters, speed limit, road type (local, arterial, highway), lane count, and lane centerlines as polylines.
 - **Turn paths.** At each intersection, precompute a smooth curve (a Bezier or arc) for each allowed movement: straight, left, right. Disallow U-turns.
 - **Parking spots.** Mark curbside spots along local streets and a few parking lots. These are possible destinations.
@@ -358,6 +358,16 @@ Scenery is placed by the simulation (`src/sim/city/scenery/`, tested in `tests/s
 | Bayside, sunset, downtown | 124 | 446k |
 
 **Shadows that only draw what's nearby** (`src/render/shadowCasters.ts`). To make shadows, the scene is drawn a second time from the sun, but only the area within 90 m of the car is used. Buildings, trees and traffic-light poles are instanced meshes, which are all-or-nothing: one nearby building meant all 1,500 were drawn again. Now those meshes don't cast shadows themselves. Each has a stand-in that holds only the copies whose shadow can reach the car's area, refreshed every 20 m of driving, on a layer that only the sun sees. Before this, Bayside by day peaked at 560k triangles on the approach to the Skyline Bridge (466k on average); the table above is after.
+
+### Driving, parking and the map: polish (November 2026)
+
+- **Parking without touching anyone.** `src/sim/routing/clearance.ts` sweeps the car's outline along each parking path and checks it against every parked car. Trips only start from, or end in, spots whose way in or out is clear. Forward parking into a curb gap needs the spot behind it empty, as in real life.
+- **Parking lots.** Lots are laid out like real ones: a front lane along the street, then lanes going in with nose-in bays on both sides, painted lines, a surface at road level and a gap in the sidewalk for the driveway. About 3 trips in 10 may end in a lot. The car turns in, drives the lanes at 3.5 m/s and pulls into a free bay, with rounded turns (`roundCorners` in `geometry.ts`).
+- **Steady steering.** Highway bends are chains of short straight pieces. The car's heading is now averaged over 6 m around it (`poseAt`), so the wheel holds one steady angle through a bend instead of twitching at each joint. Within a bend, the wheel's largest jump over 2 m fell from 1.4 to 0.2 radians.
+- **More exploring.** The random walk drifts toward a far, little-visited part of the city and avoids streets it has already driven many times. In an hour's trip, repeated streets fell from about 35% to 24%.
+- **A little faster.** Speed limits: local streets 45, arterials 60, highway 90, ramps 55 km/h. Allowed sideways acceleration in curves went from 3 to 3.5 m/s².
+- **GPS and map.** The dashboard GPS redraws 30 times a second from a pre-drawn road picture (under 1 ms), and turns smoothly. The full map (Map button or G) shows the whole city, the road driven, the route ahead, the parking spot and the car live.
+- **Bayside details.** By day, neon shop signs show their coloured glass letters instead of a black panel. Fountains have a visible pool, a jet, falling water and slow rings on the pool.
 
 ## Build phases
 

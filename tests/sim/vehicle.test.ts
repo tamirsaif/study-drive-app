@@ -82,6 +82,32 @@ describe('car pose', () => {
     }
   });
 
+  it('holds the wheel steady through long highway bends, without twitching', () => {
+    // Highway curves are chains of short straight pieces. The wheel must not jerk at
+    // each joint: over any 2 m of a bend it moves only a little.
+    let checked = 0;
+    for (const seed of [1, 4]) {
+      const city = cityFor(seed);
+      const trip = new Trip({ city, duration: 1500, preference: 'preferHighways', seed });
+      trip.advanceTo(10);
+      const route = trip.route;
+      route.segments.forEach((seg, i) => {
+        if (seg.kind !== 'edge' || at(city.graph.edges, seg.ref).type !== 'highway') return;
+        if (seg.length < 80) return;
+        let last: number | null = null;
+        for (let s = route.startOf(i) + 30; s < route.startOf(i) + seg.length - 30; s += 2) {
+          const wheel = steeringWheelAngle(poseAt(route, s, 25).curvature);
+          if (last !== null && Math.abs(wheel) > 0.05) {
+            expect(Math.abs(wheel - last)).toBeLessThan(0.3);
+            checked++;
+          }
+          last = wheel;
+        }
+      });
+    }
+    expect(checked).toBeGreaterThan(50);
+  });
+
   it('limits the steering wheel to about one and a half turns each way', () => {
     expect(steeringWheelAngle(10)).toBeCloseTo(3 * Math.PI);
     expect(steeringWheelAngle(-10)).toBeCloseTo(-3 * Math.PI);
@@ -94,7 +120,10 @@ describe('turn signals', () => {
     for (const { trip, samples } of runs) {
       expect(at(samples, 0).signal).toBe('left');
       const route = trip.route;
-      expect(turnSignalAt(route, route.length - 1)).toBe('right');
+      // Into a curb spot or a lot's driveway: the first piece of the parking drive.
+      const park = route.segments.findIndex((seg) => seg.kind === 'pullIn');
+      expect(park).toBeGreaterThan(0);
+      expect(turnSignalAt(route, route.startOf(park) + 1)).toBe('right');
     }
   });
 

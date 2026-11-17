@@ -25,7 +25,7 @@ type Stage = 'green' | 'yellow' | 'allRed';
 
 /**
  * Long enough that a car too close to stop when the light turns yellow (braking at
- * about 1.5 m/s² from 50 km/h) is through before the cross street gets green.
+ * about 1.5 m/s² from 60 km/h) is through before the cross street gets green.
  */
 export const YELLOW_TIME = 4;
 export const ALL_RED_TIME = 1.5;
