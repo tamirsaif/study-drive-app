@@ -31,6 +31,7 @@ import {
 import type { RoadType } from '../sim/roads/types';
 import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
 import { buildBillboards } from './billboards';
+import { buildStands } from './stands';
 import { buildCityProps } from './cityProps';
 import { buildLandmarks } from './landmarks';
 import { toWorld } from './coords';
@@ -143,6 +144,8 @@ export function buildCityMesh(city: City): CityMesh {
   if (city.landmarks.length > 0) group.add(landmarks.group);
   const billboards = buildBillboards(city.billboards);
   group.add(billboards.group);
+  const stands = buildStands(city.stands);
+  group.add(stands.group);
 
   return {
     group,
@@ -151,6 +154,7 @@ export function buildCityMesh(city: City): CityMesh {
       props.setNight(night);
       landmarks.setNight(night);
       billboards.setNight(night);
+      stands.setNight(night);
       scenery?.setNight(night);
     },
     setSky(horizon, moon, moonDir) {
@@ -160,6 +164,7 @@ export function buildCityMesh(city: City): CityMesh {
       landmarks.update(time);
       buildings.update(time);
       props.update(camera);
+      stands.update(camera);
       scenery?.update(time, camera);
     },
     setWet(wet) {
@@ -171,6 +176,7 @@ export function buildCityMesh(city: City): CityMesh {
     },
     dispose() {
       billboards.dispose();
+      stands.dispose();
       props.dispose();
       landmarks.dispose();
       scenery?.dispose();

@@ -36,6 +36,10 @@ export interface PlayerInput {
   speed: number;
   /** The final minutes: lights stay green for the player and other cars give way. */
   urgent: boolean;
+  /** From a little before the final minutes: people mustn't start across the player's
+   * next turns, and its next light starts turning green, so neither a crossing nor a
+   * red light begun just before can still hold the car up once they begin. */
+  soonUrgent?: boolean;
 }
 
 export interface PlayerTraffic {
@@ -201,6 +205,8 @@ export class TrafficWorld implements CrossingGate {
   /** Final minutes: tracks along the player's route ahead, and its claimed turns. */
   private readonly aheadTracks = new Set<number>();
   private readonly claimed = new Set<number>();
+  /** The player's next turns that people may not start across (see guardCrossings). */
+  private readonly guarded = new Set<number>();
   private nextManage = 0;
   private filled = false;
   private suspended = false;
@@ -343,6 +349,7 @@ export class TrafficWorld implements CrossingGate {
     const claimed = this.claimed;
     ahead.clear();
     claimed.clear();
+    this.guarded.clear();
     const claimRange = Math.max(CLAIM_MIN, speed * CLAIM_TIME);
     const range = Math.max(LOOK_AHEAD, player.urgent ? ESCORT_RANGE : 0);
     for (let i = route.indexAt(d); i < route.segments.length; i++) {
@@ -353,13 +360,12 @@ export class TrafficWorld implements CrossingGate {
       if (seg.kind === 'movement') {
         turns.push({ movement: seg.ref, start, end });
         if (player.urgent && start - d <= claimRange) claimed.add(seg.ref);
+        const guarding = player.urgent || player.soonUrgent === true;
+        if (guarding && start - d <= claimRange) {
+          this.guarded.add(seg.ref);
+        }
         const signal = this.signalAt.get(at(this.city.graph.movements, seg.ref).node);
-        if (
-          signal &&
-          player.urgent &&
-          end > d &&
-          route.nominalTimeBetween(d, start) <= PREEMPT_LEAD
-        ) {
+        if (signal && guarding && end > d && route.nominalTimeBetween(d, start) <= PREEMPT_LEAD) {
           const group = signal.groupOf(at(this.city.graph.movements, seg.ref).fromEdge);
           if (group !== -1) signal.request(group);
         }
@@ -511,10 +517,14 @@ export class TrafficWorld implements CrossingGate {
   crossingClear(c: Crossing, seconds: number): boolean {
     const signal = this.signalAt.get(c.node);
     if (signal && signal.redTimeLeft(c.edge) < seconds) return false;
+    const movements = this.city.graph.movements;
     for (const m of c.movements) {
       if ((this.holders[m] ?? 0) > 0) return false;
       if ((this.eta[m] ?? Infinity) < PEDESTRIAN_GAP) return false;
-      if (this.urgent && this.claimed.has(m)) return false;
+      if (this.guarded.has(m)) return false;
+      // Final minutes: nor may a car on the player's road ahead (an escort) be stopped
+      // here, or the player would catch it up and be held behind it.
+      if (this.urgent && this.onPlayersRoad(at(movements, m).fromEdge)) return false;
     }
     // The zebra lies just past the stop line, in the junction. Cars on their turns are
     // counted above (holders); this catches a nose past the line or a tail still in the
@@ -534,6 +544,15 @@ export class TrafficWorld implements CrossingGate {
       }
     }
     return true;
+  }
+
+  /** Is any lane of this edge part of the player's road ahead (final minutes)? */
+  private onPlayersRoad(edge: number): boolean {
+    const lanes = at(this.city.graph.edges, edge).lanes;
+    for (let lane = 0; lane < lanes; lane++) {
+      if (this.aheadTracks.has(this.tracks.laneTrack(edge, lane))) return true;
+    }
+    return false;
   }
 
   // ---------------------------------------------------------------------------------

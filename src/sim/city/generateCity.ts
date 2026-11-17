@@ -6,6 +6,7 @@ import { addNodeMovements, makeMovement } from '../roads/turns';
 import type { ParkingLot, ParkingSpot, RoadGraph } from '../roads/types';
 import { createRng, type Seed } from '../rng';
 import { placeBillboards, type Billboard } from './billboards';
+import { placeStands, type Stand } from './stands';
 import { placeLandmark, type Landmark } from './landmarks';
 import { layoutFromPlan, paintOf, planConfig, type CityPlan } from './plan';
 import { DEFAULT_CITY_CONFIG, type CityConfig } from './config';
@@ -43,6 +44,8 @@ export interface City {
   scenery: Scenery | null;
   /** Lit adverts on rooftops and beside the highway. */
   billboards: Billboard[];
+  /** Food carts, kiosks, stalls, café tables, bike racks and bins in front of buildings. */
+  stands: Stand[];
 }
 
 /**
@@ -147,6 +150,16 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
     rng.fork('billboards'),
   );
 
+  const stands = placeStands(
+    {
+      blocks,
+      buildings,
+      landmarks,
+      trees: [...props.trees, ...(scenery?.parkTrees ?? [])],
+    },
+    rng.fork('stands'),
+  );
+
   return {
     seed,
     config,
@@ -162,6 +175,7 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
     landmarks,
     scenery,
     billboards,
+    stands,
   };
 }
 

@@ -26,6 +26,10 @@ import { photoSpots, timeOfDaySpot, type PhotoSpot } from './photoSpots';
 import { Rain } from './rain';
 import { SHADOW_ONLY_LAYER, ShadowCasters } from './shadowCasters';
 import { PeopleView } from './people/peopleView';
+import { FreeCamera } from './freeCamera';
+import { PedestrianWorld, type CrossingGate } from '../sim/pedestrians/walkers';
+import { crowdFor } from '../state/session';
+import { exploreStore } from '../state/explore';
 import { TrafficView } from './traffic';
 import { TrafficLightsView } from './trafficLights';
 import { environmentFor, type Environment } from './weather';
@@ -58,8 +62,11 @@ const PHOTO_DELAY = 250;
 /**
  * 'drive' shows the session's current trip from the driver's seat.
  * 'preview' is the setup screen's background: the car parked, the camera circling it.
+ * 'explore' is the explorer (?explore): no trip, a free camera, people round it.
  */
-export type SceneMode = 'drive' | 'preview';
+export type SceneMode = 'drive' | 'preview' | 'explore';
+/** The explorer starts this high over the middle of the city (m). */
+const EXPLORE_START_HEIGHT = 120;
 
 /**
  * Owns the Three.js renderer, the 3D city, the car and the camera, and runs the
@@ -78,8 +85,13 @@ export class SceneRenderer {
   private readonly gps: GpsScreen;
   /** AI cars (drives with traffic only) and the traffic lights (always). */
   private readonly trafficView: TrafficView | null;
-  /** People on the sidewalks (drives with pedestrians only). */
+  /** People on the sidewalks (drives with pedestrians, and the explorer). */
   private readonly peopleView: PeopleView | null;
+  /** The explorer's free camera and its own people (no trip, so no traffic world). */
+  private readonly freeCamera: FreeCamera | null = null;
+  private readonly explorePeople: PedestrianWorld | null = null;
+  private peopleClock = 0;
+  private lastFlyId = 0;
   private readonly lightsView: TrafficLightsView;
   /** Draws only nearby buildings, trees and poles into the sun's shadows. */
   private readonly shadowCasters: ShadowCasters;
@@ -108,6 +120,9 @@ export class SceneRenderer {
   /** Dev builds: a fixed camera for looking round the city from the console. */
   private debugView: [THREE.Vector3, THREE.Vector3] | null = null;
   private disposed = false;
+  /** The last frame's draw calls and triangles. */
+  private lastInfo = { calls: 0, triangles: 0 };
+  private exploreGate: CrossingGate = { crossingClear: () => true };
   private photoTimer: number | undefined;
   private lastFrameMs = 0;
   private lastStatusMs = 0;
@@ -153,8 +168,31 @@ export class SceneRenderer {
     this.city = buildCityMesh(city);
     const world = this.trip?.traffic ?? null;
     this.trafficView = world ? new TrafficView(world) : null;
-    this.peopleView = world?.people ? new PeopleView(world.people) : null;
     this.previewSignals = world ? null : signalPlansFor(city).map((plan) => new Signal(plan));
+    if (mode === 'explore') {
+      // People cross only on red, judged by the lights' fixed schedule.
+      const signals = new Map((this.previewSignals ?? []).map((sg) => [sg.plan.node, sg]));
+      const { timeOfDay, weather } = exploreStore.getState();
+      this.explorePeople = new PedestrianWorld(
+        city,
+        crowdFor(timeOfDay, weather),
+        createRng('explore-people'),
+      );
+      this.exploreGate = {
+        crossingClear: (c, seconds) =>
+          (signals.get(c.node)?.redTimeLeft(c.edge) ?? seconds) >= seconds,
+      };
+      this.freeCamera = new FreeCamera(canvas);
+      const b = city.bounds;
+      this.freeCamera.jumpTo(
+        { x: (b.minX + b.maxX) / 2, y: b.minY + (b.maxY - b.minY) * 0.3 },
+        EXPLORE_START_HEIGHT,
+        Math.PI / 2,
+        -0.45,
+      );
+    }
+    const people = world?.people ?? this.explorePeople;
+    this.peopleView = people ? new PeopleView(people) : null;
     this.lightsView = new TrafficLightsView(city, world?.signals ?? this.previewSignals ?? []);
     this.car = buildCar();
     this.gps = new GpsScreen(city);
@@ -172,7 +210,9 @@ export class SceneRenderer {
     this.shadowCasters = new ShadowCasters([this.city.group, this.lightsView.group], SHADOW_RANGE);
     this.scene.add(this.shadowCasters.group);
     this.view = new DriverCamera(canvas);
-    this.showOutside(mode === 'preview');
+    this.showOutside(mode !== 'drive');
+    // The explorer has no car of its own.
+    this.car.group.visible = mode !== 'explore';
 
     // Bloom: a soft glow around bright things (lit windows, lamps) at sunset and night.
     this.composer = new EffectComposer(this.renderer);
@@ -181,7 +221,16 @@ export class SceneRenderer {
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
 
-    this.applyEnvironment(session.store.getState().settings);
+    this.applyEnvironment(
+      mode === 'explore' ? exploreStore.getState() : session.store.getState().settings,
+    );
+    if (mode === 'explore') {
+      this.unsubscribe = exploreStore.subscribe((now, before) => {
+        if (now.timeOfDay !== before.timeOfDay || now.weather !== before.weather) {
+          this.applyEnvironment(now);
+        }
+      });
+    }
     // On the setup screen, changing the time of day or weather updates the preview
     // straight away. During a trip both stay fixed.
     if (mode === 'preview') {
@@ -203,7 +252,8 @@ export class SceneRenderer {
       void this.attachStats();
       (window as unknown as { sceneCity?: unknown }).sceneCity = city;
       (window as unknown as { sceneCar?: unknown }).sceneCar = this.car;
-      (window as unknown as { scenePeople?: unknown }).scenePeople = world?.people ?? null;
+      (window as unknown as { scenePeople?: unknown }).scenePeople =
+        world?.people ?? this.explorePeople;
       (window as unknown as { sceneGraph?: unknown }).sceneGraph = this.scene;
       // Draws one frame now, even while the tab is hidden (for measuring).
       (window as unknown as { sceneFrame?: unknown }).sceneFrame = (): void => this.frame();
@@ -292,6 +342,7 @@ export class SceneRenderer {
     if (this.mode === 'drive') window.removeEventListener('keydown', this.onKey);
     this.resizeObserver.disconnect();
     this.view.dispose();
+    this.freeCamera?.dispose();
     this.stats?.dom.remove();
     this.city.dispose();
     this.trafficView?.dispose();
@@ -315,6 +366,7 @@ export class SceneRenderer {
     const dt = Math.min(MAX_FRAME_DT, (now - (this.lastFrameMs || now)) / 1000);
     this.lastFrameMs = now;
     if (this.trip) this.drawDrive(now, dt, this.trip);
+    else if (this.freeCamera) this.drawExplore(now, dt, this.freeCamera);
     else this.drawPreview(now);
     this.followWithSun();
     this.city.update(now / 1000, this.view.camera.position);
@@ -325,6 +377,7 @@ export class SceneRenderer {
     if (this.preset.bloomStrength > 0) this.composer.render();
     else this.renderer.render(this.scene, this.view.camera);
     this.stats?.end();
+    this.lastInfo = { ...this.renderer.info.render };
     // Dev builds: expose the frame's cost for checking the performance budget.
     if (import.meta.env.DEV) {
       const { calls, triangles } = this.renderer.info.render;
@@ -379,9 +432,9 @@ export class SceneRenderer {
     return 1 - 0.6 * this.preset.night;
   }
 
-  /** Keeps the sun (and its shadow area) centred on the car. */
+  /** Keeps the sun (and its shadow area) centred on the car, or the explorer's view. */
   private followWithSun(): void {
-    const target = this.car.group.position;
+    const target = this.freeCamera ? this.exploreFocus() : this.car.group.position;
     const dir = sunDirection(this.preset);
     this.sun.target.position.copy(target);
     this.sun.position.copy(target).addScaledVector(dir, 400);
@@ -440,6 +493,56 @@ export class SceneRenderer {
       this.lastStatusMs = now;
       driveStore.setState({ timeLeft, phase: trip.phase, speedKmh: trip.speed * 3.6, signal });
     }
+  }
+
+  /** The explorer: the free camera, the lights on their schedule, people round the view. */
+  private drawExplore(now: number, dt: number, free: FreeCamera): void {
+    const state = exploreStore.getState();
+    if (state.flyTo && state.flyTo.id !== this.lastFlyId) {
+      this.lastFlyId = state.flyTo.id;
+      free.flyTo(state.flyTo, state.flyTo.height, state.flyTo.look);
+    }
+    free.update(dt, this.view.camera);
+    if (this.previewSignals) {
+      for (const signal of this.previewSignals) signal.syncTo(now / 1000);
+      this.lightsView.update(this.previewSignals);
+    }
+    // People step on the sim's fixed step, from real time, around the spot in view.
+    const people = this.explorePeople;
+    if (people && state.people) {
+      this.peopleClock += dt;
+      const focus = this.exploreFocus();
+      const at = { x: focus.x, y: -focus.z };
+      while (this.peopleClock >= STEP) {
+        this.peopleClock -= STEP;
+        people.step(STEP, at, free.heading, this.exploreGate);
+      }
+      const alpha = this.peopleClock / STEP;
+      this.peopleView?.update(alpha, this.view.camera, now / 1000);
+    }
+    if (this.peopleView) this.peopleView.group.visible = state.people;
+
+    if (now - this.lastStatusMs > STATUS_INTERVAL) {
+      this.lastStatusMs = now;
+      const { calls, triangles } = this.lastInfo;
+      exploreStore.setState({
+        camera: { x: free.eye.x, y: free.eye.y, height: free.eye.h, heading: free.heading },
+        calls,
+        triangles,
+      });
+    }
+  }
+
+  /**
+   * The ground point the explorer is looking at (or under the camera when looking up),
+   * no further than a block or two away: where people walk and the sun's shadows fall.
+   */
+  private exploreFocus(): THREE.Vector3 {
+    const camera = this.view.camera;
+    const dir = camera.getWorldDirection(new THREE.Vector3());
+    const h = camera.position.y;
+    const reach = dir.y < -0.05 ? Math.min(h / -dir.y, 120) : 0;
+    return camera.position.clone().addScaledVector(dir, reach).setY(0);
   }
 
   /** The parked car, with the camera slowly sweeping around its street side. */

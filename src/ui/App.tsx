@@ -4,6 +4,8 @@ import { appSession } from '../state/app';
 import { BreakScreen } from './BreakScreen';
 import { DebugMap } from './DebugMap';
 import { DriveOverlay } from './DriveOverlay';
+import { Explorer } from './Explorer';
+import { isExploreRequested } from '../state/explore';
 import { Scene } from './Scene';
 import { HomeScreen } from './HomeScreen';
 import { StreetLab } from './StreetLab';
@@ -14,7 +16,8 @@ const CityEditor = lazy(() => import('./CityEditor'));
 
 /**
  * Shows the study app, the map editor (?editor), the 2D city debug map (?debug=map),
- * or the single-street night test (?lab=street).
+ * the single-street night test (?lab=street) or the explorer for flying round the
+ * whole city (?explore).
  */
 export function App() {
   if (isDebugMapRequested()) return <DebugMap />;
@@ -26,6 +29,7 @@ export function App() {
     );
   }
   if (new URLSearchParams(window.location.search).get('lab') === 'street') return <StreetLab />;
+  if (isExploreRequested()) return <Explorer />;
   return <StudyApp />;
 }
 

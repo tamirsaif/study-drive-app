@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { baysideCity } from '../../src/sim/city/presets/bayside';
 import type { City } from '../../src/sim/city/generateCity';
-import { at, fromHeading, type Vec2 } from '../../src/sim/geometry';
+import { angleDiff, at, fromHeading, type Vec2 } from '../../src/sim/geometry';
 import { buildSidewalks, ringPoint, sidesOf } from '../../src/sim/pedestrians/network';
 import { MAX_WALKERS, PedestrianWorld, type Walker } from '../../src/sim/pedestrians/walkers';
 import { SIDEWALK_WIDTH } from '../../src/sim/roads/profiles';
@@ -211,6 +211,47 @@ describe('pedestrians', () => {
       traffic: 'light',
     });
     expect(trip.traffic!.people).toBeNull();
+  });
+
+  it('walk naturally: face where they go, turn smoothly and never jump', () => {
+    const people = new PedestrianWorld(cityFor(3), 1.5, createRng('natural'));
+    // Some crossings never clear, so people also give up and walk on.
+    const gate = { crossingClear: (c: { id: number }) => c.id % 3 !== 0 };
+    const was = new Map<number, Vec2>();
+    const errors: string[] = [];
+    let worstFacing = 0;
+    let moves = 0;
+    for (let i = 0; i < 4000; i++) {
+      people.step(STEP, { x: 0, y: 0 }, 0, gate);
+      for (const w of people.walkers) {
+        const before = was.get(w.id);
+        if (!w.active) {
+          was.delete(w.id);
+          continue;
+        }
+        was.set(w.id, w.pos);
+        if (!before || before !== w.prevPos) continue; // just appeared
+        const dx = w.pos.x - w.prevPos.x;
+        const dy = w.pos.y - w.prevPos.y;
+        const moved = Math.hypot(dx, dy);
+        if (moved > 1.7 * STEP + 1e-3) errors.push(`walker ${w.id} jumped ${moved.toFixed(2)} m`);
+        const turned = Math.abs(angleDiff(w.prevHeading, w.heading));
+        if (turned > 3.3 * STEP) errors.push(`walker ${w.id} spun ${turned.toFixed(2)} rad`);
+        if (moved < 0.1 * STEP) continue;
+        moves++;
+        const midHeading = w.prevHeading + angleDiff(w.prevHeading, w.heading) / 2;
+        const off = Math.abs(angleDiff(Math.atan2(dy, dx), midHeading));
+        worstFacing = Math.max(worstFacing, off);
+        // Walking along: facing roughly where you go. Pivoting: a small shuffle at most,
+        // and never backwards.
+        if (off > (w.speed > 0.3 ? 1 : 1.6)) {
+          errors.push(`walker ${w.id} (${w.legKind}) walking ${off.toFixed(2)} rad off`);
+        }
+      }
+    }
+    expect(moves).toBeGreaterThan(10_000);
+    expect(errors.slice(0, 5)).toEqual([]);
+    expect(worstFacing).toBeLessThan(1.6);
   });
 
   it('works on its own with any crossing gate', () => {

@@ -69,6 +69,9 @@ export const URGENT_TIME = 150;
 const CATCH_UP_WITHOUT_CARS = 20;
 /** "The last minute", for the stats that check nothing stopped the car then. */
 const LAST_MINUTE = 60;
+/** The player's next turns and lights are guarded this long before the final
+ * minutes, so a crossing or red light begun just before can't hold the car up (s). */
+const SOON_URGENT = 20;
 /**
  * How the player's car follows the car ahead (IDM's braking part, see idm.ts): a gentle
  * version the car normally follows, and a firmer one as the safety net.
@@ -252,6 +255,7 @@ export class Trip {
         distance: this.distance,
         speed: this.speed,
         urgent: this.urgent,
+        soonUrgent: this.phase !== 'cruising' && this.timeLeft <= URGENT_TIME + SOON_URGENT,
       }) ?? null;
 
     const wanted = this.targetSpeed();

@@ -79,6 +79,8 @@ export interface Walker {
   legT1: number;
   /** What the side leg ends at: a ring-crossing index, −1 a corner, −2 a pause. */
   event: number;
+  /** The side leg ends a little before its crossing, and they'll cross there. */
+  willCross: boolean;
   /** The crossing being used (toCurb, wait, cross, back), or −1. */
   crossing: number;
   /** Which end of it they started from. */
@@ -111,6 +113,8 @@ const CURB_LANE: [number, number] = [1.55, 1.85];
 /** Chance of crossing at each zebra you pass, and of stopping for a moment on a side. */
 const CROSS_CHANCE = 0.45;
 const PAUSE_CHANCE = 0.08;
+/** People about to cross start bearing off toward the curb this far before the zebra (m). */
+const APPROACH = 1.8;
 const PAUSE_TIME: [number, number] = [4, 14];
 /** Give up on a crossing without lights after waiting this long (s). */
 const GIVE_UP_UNSIGNALLED = 40;
@@ -124,7 +128,17 @@ const CROSS_PACE = 1.08;
 /** Spare time on top of the walk across when checking the light (s). */
 const CROSS_MARGIN = 3;
 const ACCEL = 1.4;
-const TURN_RATE = 3.5;
+const BRAKE = 3;
+/** Fastest turn (rad/s): a half turn takes about a second, like a person. */
+const TURN_RATE = 3.2;
+/** People look this far ahead along their path (m), so they start a turn early. */
+const LOOK_AHEAD = 0.5;
+/** Facing within the first angle of the way you're going you walk at full pace; past the
+ * second you stop and turn first. So nobody walks sideways or backwards. */
+const FACING_FULL = 0.25;
+const FACING_STOP = 0.85;
+/** Speed kept into a sharp turn between two legs (m/s). */
+const PIVOT_SPEED = 0.35;
 /** Walking behind someone closer than this (m), you slow to their pace. */
 const FOLLOW_GAP = 1.3;
 
@@ -236,12 +250,22 @@ export class PedestrianWorld {
       return;
     }
 
-    let wanted = w.legKind === 'cross' ? w.pace * CROSS_PACE : w.pace;
+    // Turn toward the path just ahead, and only walk as fast as you're facing that way.
+    const ahead = this.lookDirection(w);
+    // No path left (a leg of zero length): don't move, just let it end.
+    let facing = 0;
+    if (ahead) {
+      const target = headingOf(ahead);
+      this.turnToward(w, target, dt);
+      facing = smoothstep(FACING_STOP, FACING_FULL, Math.abs(angleDiff(w.heading, target)));
+    }
+    let wanted = (w.legKind === 'cross' ? w.pace * CROSS_PACE : w.pace) * facing;
     // Slow to a stop at the curb.
     if (w.legKind === 'toCurb')
       wanted = Math.min(wanted, Math.sqrt(2 * ACCEL * (w.legLength - w.legD)) + 0.1);
     if (w.legKind === 'side') wanted = Math.min(wanted, this.followSpeed(w));
-    w.speed += Math.max(-ACCEL * dt, Math.min(ACCEL * dt, wanted - w.speed));
+    // People pull up quicker than they set off, e.g. to turn a sharp corner.
+    w.speed += Math.max(-BRAKE * dt, Math.min(ACCEL * dt, wanted - w.speed));
     w.legD += w.speed * dt;
     w.walked += w.speed * dt;
     for (let guard = 0; guard < 4 && w.legD >= w.legLength && w.active; guard++) {
@@ -252,12 +276,15 @@ export class PedestrianWorld {
         break;
       }
       w.legD = Math.min(over, w.legLength);
+      // A sharp change of direction (onto or off a zebra by a corner): ease right
+      // down and pivot rather than slide sideways.
+      const next = this.legDirection(w);
+      if (next && Math.abs(angleDiff(w.heading, headingOf(next))) > FACING_STOP) {
+        w.legD = 0;
+        w.speed = Math.min(w.speed, PIVOT_SPEED);
+      }
     }
     this.place(w);
-    if (w.speed > 0.05) {
-      const dir = this.legDirection(w);
-      if (dir) this.turnToward(w, headingOf(dir), dt);
-    }
   }
 
   /** The end of a leg: decide what comes next. */
@@ -274,8 +301,8 @@ export class PedestrianWorld {
           this.turnCorner(w);
           return;
         }
-        const rc = at(at(this.network.rings, w.ring).crossings, w.event);
-        if (rc.crossing !== w.lastCrossing && this.rng.chance(CROSS_CHANCE)) {
+        if (w.willCross) {
+          const rc = at(at(this.network.rings, w.ring).crossings, w.event);
           this.goToCurb(w, rc.crossing, rc.end);
           return;
         }
@@ -327,8 +354,19 @@ export class PedestrianWorld {
         event = i;
       }
     });
+    // Decide now whether to cross there, so people bear off toward the curb a
+    // little before the zebra instead of turning sharply on the spot.
+    w.willCross = false;
+    if (event >= 0) {
+      const rc = at(ring.crossings, event);
+      if (rc.crossing !== w.lastCrossing && this.rng.chance(CROSS_CHANCE)) {
+        w.willCross = true;
+        const room = Math.max(0, (goal - w.t) * w.dir);
+        goal -= w.dir * Math.min(APPROACH, room);
+      }
+    }
     const span = Math.abs(goal - w.t);
-    if (span > 16 && this.rng.chance(PAUSE_CHANCE)) {
+    if (!w.willCross && span > 16 && this.rng.chance(PAUSE_CHANCE)) {
       goal = w.t + (goal - w.t) * this.rng.range(0.3, 0.7);
       event = -2;
     }
@@ -346,7 +384,7 @@ export class PedestrianWorld {
     const next = at(s, (w.side + (w.dir > 0 ? 1 : 3)) % 4);
     const corner = w.dir > 0 ? next.start : from.start;
     const a0 = headingOf(from.normal);
-    const turn = angleDiff(headingOf(next.normal), a0);
+    const turn = angleDiff(a0, headingOf(next.normal));
     const points: Vec2[] = [];
     for (let i = 0; i <= 4; i++) {
       const a = a0 + (turn * i) / 4;
@@ -360,9 +398,18 @@ export class PedestrianWorld {
     const c = at(this.network.crossings, crossing);
     w.crossing = crossing;
     w.fromEnd = end;
-    w.lane = this.rng.range(-1.1, 1.1);
+    // Step onto the near half of the zebra, ahead of you: never back the way you came.
+    const side = at(at(this.sides, w.ring), w.side);
+    const forward = (c.along.x * side.dir.x + c.along.y * side.dir.y) * w.dir;
+    w.lane = (forward >= 0 ? 1 : -1) * this.rng.range(0.15, 1.1);
     w.legKind = 'toCurb';
-    this.setLeg(w, [w.pos, this.curbSpot(c, end, w.lane)]);
+    // Curve over to the curb: setting off along the sidewalk, arriving square to the
+    // road. The bend's corner is the point on your walking line level with the curb spot.
+    const curb = this.curbSpot(c, end, w.lane);
+    const t = (curb.x - side.start.x) * side.dir.x + (curb.y - side.start.y) * side.dir.y;
+    const bend = ringPoint(side, t, w.w);
+    const ahead = ((bend.x - w.pos.x) * side.dir.x + (bend.y - w.pos.y) * side.dir.y) * w.dir;
+    this.setLeg(w, ahead > 0.3 ? curve(w.pos, bend, curb) : [w.pos, curb]);
   }
 
   private curbSpot(c: Crossing, end: 0 | 1, lane: number): Vec2 {
@@ -404,12 +451,18 @@ export class PedestrianWorld {
       0.3,
       side.length - 0.3,
     );
-    this.chooseDirection(w);
+    // Carry on the way you were crossing, rather than doubling back round the corner.
+    const across = w.fromEnd === 0 ? c.across : { x: -c.across.x, y: -c.across.y };
+    this.chooseDirection(w, side.dir.x * across.x + side.dir.y * across.y);
+    // Up onto the sidewalk and curve round the way you'll walk: the bend's corner is
+    // where the line you crossed on meets your walking line.
+    const bend = ringPoint(side, w.t, w.w);
+    w.t = clamp(w.t + w.dir * 2, 0.3, side.length - 0.3);
     w.lastCrossing = c.id;
     w.crossing = -1;
     w.state = 'walk';
     w.legKind = 'fromCurb';
-    this.setLeg(w, [here, ringPoint(side, w.t, w.w)]);
+    this.setLeg(w, curve(here, bend, ringPoint(side, w.t, w.w)));
   }
 
   /** Waited too long: walk on along the sidewalk instead. */
@@ -418,7 +471,9 @@ export class PedestrianWorld {
       (rc) => rc.crossing === w.crossing,
     );
     const side = at(at(this.sides, w.ring), w.side);
-    w.t = ringCrossing ? ringCrossing.t : w.t;
+    // Back onto the sidewalk on a slant, onward the way you were going.
+    const t = ringCrossing ? ringCrossing.t : w.t;
+    w.t = clamp(t + w.dir * 1.5, 0.3, side.length - 0.3);
     w.lastCrossing = w.crossing;
     w.crossing = -1;
     w.state = 'walk';
@@ -432,9 +487,11 @@ export class PedestrianWorld {
     if (n === 0) this.clearedAt[c] = this.time;
   }
 
-  /** Which way round the block to walk, and the matching lane (keep right). */
-  private chooseDirection(w: Walker): void {
-    w.dir = this.rng.chance(0.5) ? 1 : -1;
+  /** Which way round the block to walk (the way `forward` points, if it clearly points
+   * along the side), and the matching lane (keep right). */
+  private chooseDirection(w: Walker, forward = 0): void {
+    const coin = this.rng.chance(0.5);
+    w.dir = Math.abs(forward) > 0.5 ? (forward > 0 ? 1 : -1) : coin ? 1 : -1;
     const lane = w.dir > 0 ? CURB_LANE : BUILDING_LANE;
     w.w = this.rng.range(lane[0], lane[1]);
   }
@@ -478,17 +535,7 @@ export class PedestrianWorld {
 
   /** Puts the walker at legD along its leg, at the right height. */
   private place(w: Walker): void {
-    let d = w.legD;
-    let i = 0;
-    while (i < w.legLengths.length - 1 && d > (w.legLengths[i] ?? 0)) {
-      d -= w.legLengths[i] ?? 0;
-      i++;
-    }
-    const a = w.leg[i] ?? w.pos;
-    const b = w.leg[i + 1] ?? a;
-    const len = w.legLengths[i] ?? 0;
-    const k = len > 1e-6 ? Math.min(1, d / len) : 1;
-    w.pos = { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+    w.pos = this.pointOnLeg(w, w.legD);
     if (w.legKind === 'side' && w.legLength > 1e-6) {
       w.t = w.legT0 + (w.legT1 - w.legT0) * Math.min(1, w.legD / w.legLength);
     }
@@ -535,13 +582,38 @@ export class PedestrianWorld {
     return null;
   }
 
+  /** Where the path leads a little ahead of here (unit vector), or null if it's done. */
+  private lookDirection(w: Walker): Vec2 | null {
+    const d = Math.min(w.legD + LOOK_AHEAD, w.legLength);
+    const p = this.pointOnLeg(w, d);
+    const dx = p.x - w.pos.x;
+    const dy = p.y - w.pos.y;
+    const len = Math.hypot(dx, dy);
+    if (len > 0.05) return { x: dx / len, y: dy / len };
+    return w.legD < w.legLength ? this.legDirection(w) : null;
+  }
+
+  private pointOnLeg(w: Walker, legD: number): Vec2 {
+    let d = legD;
+    let i = 0;
+    while (i < w.legLengths.length - 1 && d > (w.legLengths[i] ?? 0)) {
+      d -= w.legLengths[i] ?? 0;
+      i++;
+    }
+    const a = w.leg[i] ?? w.pos;
+    const b = w.leg[i + 1] ?? a;
+    const len = w.legLengths[i] ?? 0;
+    const k = len > 1e-6 ? Math.min(1, d / len) : 1;
+    return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+  }
+
   private towardBuildings(w: Walker): Vec2 {
     const n = at(at(this.sides, w.ring), w.side).normal;
     return { x: -n.x, y: -n.y };
   }
 
   private turnToward(w: Walker, target: number, dt: number): void {
-    const diff = angleDiff(target, w.heading);
+    const diff = angleDiff(w.heading, target);
     const step = TURN_RATE * dt;
     w.heading += Math.max(-step, Math.min(step, diff));
   }
@@ -700,6 +772,7 @@ function newWalker(id: number): Walker {
     legT0: 0,
     legT1: 0,
     event: -1,
+    willCross: false,
     crossing: -1,
     fromEnd: 0,
     lane: 0,
@@ -711,6 +784,21 @@ function newWalker(id: number): Walker {
 /** Stood still: waiting at a curb or pausing. (A function, so TypeScript re-reads state.) */
 function standing(w: Walker): boolean {
   return w.state === 'wait' || w.state === 'idle';
+}
+
+/** A smooth bend from a to b, leaving toward `corner` and arriving from it (a
+ * quadratic Bézier curve, as a few short straight pieces). */
+function curve(a: Vec2, corner: Vec2, b: Vec2): Vec2[] {
+  const points: Vec2[] = [];
+  for (let i = 0; i <= 6; i++) {
+    const k = i / 6;
+    const u = 1 - k;
+    points.push({
+      x: u * u * a.x + 2 * u * k * corner.x + k * k * b.x,
+      y: u * u * a.y + 2 * u * k * corner.y + k * k * b.y,
+    });
+  }
+  return points;
 }
 
 function inView(p: Vec2, from: Vec2, heading: number): boolean {

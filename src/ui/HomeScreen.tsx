@@ -124,6 +124,12 @@ function Landing({ session, onBegin }: { session: Session; onBegin: () => void }
           Today {formatDuration(today.seconds)} · This week {formatDuration(week.seconds)}
         </p>
       )}
+      {import.meta.env.DEV && (
+        // Dev tool: fly round the whole city without starting a drive.
+        <a className="landing-explore" href="?explore">
+          Explore the city (dev)
+        </a>
+      )}
     </main>
   );
 }
