@@ -8,10 +8,11 @@ import { createRng } from '../sim/rng';
 import type { ParkingSpot } from '../sim/roads/types';
 import { Signal, signalPlansFor } from '../sim/traffic/signals';
 import { STEP, type Trip } from '../sim/trip/trip';
-import { poseAt, steeringWheelAngle } from '../sim/vehicle/pose';
+import { poseAt, roadWheelAngle, steeringWheelAngle } from '../sim/vehicle/pose';
 import { turnSignalAt } from '../sim/vehicle/signals';
 import { wiperAngle } from '../sim/weather/wipers';
-import type { Settings } from '../state/persistence';
+import { TIME_OF_DAY, type Settings, type TimeOfDay, type Weather } from '../state/persistence';
+import { photoStore } from '../state/photos';
 import type { Session } from '../state/session';
 import { driveStore } from '../state/store';
 import { DriverCamera } from './camera';
@@ -21,6 +22,7 @@ import { buildCityMesh, type CityMesh } from './cityMesh';
 import { toWorld, yawFromHeading } from './coords';
 import { SKY_RADIUS, SkyDome, sunDirection, type LightingPreset } from './environment';
 import { GpsScreen } from './gpsScreen';
+import { photoSpots, timeOfDaySpot, type PhotoSpot } from './photoSpots';
 import { Rain } from './rain';
 import { SHADOW_ONLY_LAYER, ShadowCasters } from './shadowCasters';
 import { TrafficView } from './traffic';
@@ -45,6 +47,11 @@ const ORBIT_RADIUS = 10;
 const ORBIT_HEIGHT = 3.5;
 const ORBIT_SWAY = 0.6; // radians either side of the middle position
 const ORBIT_SPEED = 0.12; // radians per second, of the sweep's phase
+/** Home screen pictures: size (pixels), JPEG quality, and a pause so the page shows first. */
+const PHOTO_WIDTH = 960;
+const PHOTO_HEIGHT = 600;
+const PHOTO_QUALITY = 0.85;
+const PHOTO_DELAY = 250;
 
 /**
  * 'drive' shows the session's current trip from the driver's seat.
@@ -97,6 +104,7 @@ export class SceneRenderer {
   /** Dev builds: a fixed camera for looking round the city from the console. */
   private debugView: [THREE.Vector3, THREE.Vector3] | null = null;
   private disposed = false;
+  private photoTimer: number | undefined;
   private lastFrameMs = 0;
   private lastStatusMs = 0;
   private lastSpeed = 0;
@@ -189,6 +197,7 @@ export class SceneRenderer {
       void this.attachStats();
       (window as unknown as { sceneCity?: unknown }).sceneCity = city;
       (window as unknown as { sceneCar?: unknown }).sceneCar = this.car;
+      (window as unknown as { sceneGraph?: unknown }).sceneGraph = this.scene;
       // Draws one frame now, even while the tab is hidden (for measuring).
       (window as unknown as { sceneFrame?: unknown }).sceneFrame = (): void => this.frame();
       // sceneLook(x, y, height, toX, toY, toHeight) in map meters; sceneLook() resets.
@@ -212,10 +221,65 @@ export class SceneRenderer {
     // Listening for visibility events instead proved fragile: some embedded browsers
     // report "hidden" on load and never report "visible" again.
     this.renderer.setAnimationLoop(this.frame);
+    // The home screen's pictures, once per page (they survive this engine).
+    if (this.mode === 'preview' && !photoStore.getState().ready) {
+      this.photoTimer = window.setTimeout(() => this.takePhotos(), PHOTO_DELAY);
+    }
+  }
+
+  /**
+   * Takes still pictures of the city for the home screen: views from round the map
+   * (see photoSpots.ts), each at its own time of day, and one view at all four times
+   * of day. All in one go, while the home screen covers the canvas; then the setup
+   * screen's own look is put back.
+   */
+  takePhotos(): void {
+    if (this.disposed) return;
+    const spots = photoSpots(this.session.city);
+    const tod = timeOfDaySpot(spots);
+    const { clientWidth, clientHeight } = this.canvas;
+    this.renderer.setSize(PHOTO_WIDTH, PHOTO_HEIGHT, false);
+    this.composer.setSize(PHOTO_WIDTH, PHOTO_HEIGHT);
+    this.bloom.resolution.set(PHOTO_WIDTH / 2, PHOTO_HEIGHT / 2);
+    this.view.setAspect(PHOTO_WIDTH / PHOTO_HEIGHT);
+    const gallery = spots.map((spot) => ({
+      url: this.photo(spot, spot.timeOfDay, spot.weather),
+      timeOfDay: spot.timeOfDay,
+    }));
+    const timeOfDay: Partial<Record<TimeOfDay, string>> = {};
+    if (tod) for (const t of TIME_OF_DAY) timeOfDay[t] = this.photo(tod, t, 'clear');
+
+    // Back to the setup screen's own view.
+    this.applyEnvironment(this.session.store.getState().settings);
+    this.renderer.setSize(clientWidth, clientHeight, false);
+    this.resize();
+    photoStore.setState({ ready: true, gallery, timeOfDay });
+  }
+
+  /** One picture from `spot` at a time of day, as a JPEG data URL. */
+  private photo(spot: PhotoSpot, timeOfDay: TimeOfDay, weather: Weather): string {
+    this.applyEnvironment({ timeOfDay, weather });
+    const camera = this.view.camera;
+    camera.position.set(...toWorld(spot.eye, spot.eyeHeight));
+    const target = new THREE.Vector3(...toWorld(spot.target, spot.targetHeight));
+    camera.lookAt(target);
+    // The sun's shadows follow the view, the way they normally follow the car.
+    const dir = sunDirection(this.preset);
+    this.sun.target.position.copy(target);
+    this.sun.position.copy(target).addScaledVector(dir, 400);
+    if (this.env.shadows) this.shadowCasters.update(target, dir);
+    const t = performance.now() / 1000;
+    this.city.update(t, camera.position);
+    this.sky.mesh.position.copy(camera.position);
+    this.rain.update(t, camera.position, this.velocity);
+    if (this.preset.bloomStrength > 0) this.composer.render();
+    else this.renderer.render(this.scene, camera);
+    return this.canvas.toDataURL('image/jpeg', PHOTO_QUALITY);
   }
 
   dispose(): void {
     this.disposed = true;
+    window.clearTimeout(this.photoTimer);
     this.unsubscribe();
     this.renderer.setAnimationLoop(null);
     if (this.mode === 'drive') window.removeEventListener('keydown', this.onKey);
@@ -329,12 +393,14 @@ export class SceneRenderer {
     this.trafficView?.update(
       Math.min(1, Math.max(0, (t - trip.time) / STEP)),
       this.view.camera.position,
+      dt,
     );
     if (trip.traffic) this.lightsView.update(trip.traffic.signals);
     const signal = trip.phase === 'parked' ? null : turnSignalAt(trip.route, s);
     this.car.group.position.set(...toWorld(pose.pos, pose.height));
     this.car.group.rotation.set(pose.pitch, yawFromHeading(pose.heading), 0);
     this.car.setSteering(steeringWheelAngle(pose.curvature));
+    this.car.setWheels(s, roadWheelAngle(pose.curvature));
     this.car.setSignal(signal, now / 1000);
     this.car.setSpeed(trip.phase === 'parked' ? 0 : trip.speed * 3.6);
     const timeLeft = Math.max(0, trip.duration - t);

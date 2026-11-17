@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { blinkerLit, type TurnSignal } from '../sim/vehicle/signals';
-import { buildCarBody, type LampPair } from './cars/carBody';
+import { buildCarBody, buildWheel, type LampPair } from './cars/carBody';
 import { createCarMaterial } from './cars/carMaterial';
 import { beam, Parts, prism, type Paint, type V3 } from './cars/parts';
 import { PLAYER_SHAPE } from './cars/shapes';
@@ -71,6 +71,11 @@ export interface Car {
   setSignal(signal: TurnSignal, time: number): void;
   /** Shows the speed on the instrument cluster (km/h). */
   setSpeed(kmh: number): void;
+  /**
+   * Turns the wheels: rolled forward for `distance` meters driven, front wheels
+   * steered by `steer` radians (positive to the left).
+   */
+  setWheels(distance: number, steer: number): void;
   /** 0 (day) to 1 (night): the lamps and the cabin's accent lighting. */
   setNight(night: number): void;
   /** Outside views show the lit lamps and hide the cabin. */
@@ -89,10 +94,32 @@ export function buildCar(): Car {
     width: BODY_WIDTH,
     paint: new THREE.Color(BODY_PAINT),
     wheelSides: 20,
+    wheels: false,
+    interior: false,
   });
   const body = new THREE.Mesh(build.geometry, createCarMaterial());
   body.position.z = BODY_SHIFT;
   body.castShadow = true;
+  // Glass and the soft shadow underneath. Single-sided: from the driver's seat the
+  // windows are seen from inside, where the windshield view handles the glass.
+  const glass = new THREE.Mesh(build.overlay, createCarMaterial({ seeThrough: true }));
+  glass.position.z = BODY_SHIFT;
+  // Four wheels that roll with the distance driven, the front pair steering.
+  const wheelGeometry = buildWheel(build.wheels.radius, 20);
+  const wheelMaterial = createCarMaterial();
+  const wheels = build.wheels.axles.flatMap((z, axle) =>
+    [-1, 1].map((side) => {
+      const steer = new THREE.Group();
+      steer.position.set(side * build.wheels.x, build.wheels.radius, z + BODY_SHIFT);
+      const roll = new THREE.Mesh(wheelGeometry, wheelMaterial);
+      roll.castShadow = true;
+      // Left wheels are turned half round, so their rims face out.
+      roll.rotation.set(0, side < 0 ? Math.PI : 0, 0, 'YXZ');
+      steer.add(roll);
+      exterior.add(steer);
+      return { steer, roll, side, front: axle === 0 };
+    }),
+  );
   const lampMaterials = {
     head: new THREE.MeshBasicMaterial({ color: '#000000' }),
     tail: new THREE.MeshBasicMaterial({ color: '#000000' }),
@@ -104,7 +131,7 @@ export function buildCar(): Car {
   );
   lamps.position.z = BODY_SHIFT;
   lamps.visible = false;
-  exterior.add(body, lamps);
+  exterior.add(body, glass, lamps);
   group.add(exterior);
 
   // --- Inside. ---
@@ -153,6 +180,14 @@ export function buildCar(): Car {
     setSpeed(kmh) {
       cluster.setSpeed(kmh);
     },
+    setWheels(distance, steer) {
+      const spin = (distance / build.wheels.radius) % (Math.PI * 2);
+      for (const w of wheels) {
+        // Rolling forward (toward −z) turns a wheel backward about its axle.
+        w.roll.rotation.x = w.side < 0 ? spin : -spin;
+        w.steer.rotation.y = w.front ? steer : 0;
+      }
+    },
     setSignal(next, time) {
       signal = next;
       blink = next !== null && blinkerLit(time);
@@ -173,12 +208,17 @@ export function buildCar(): Car {
     },
     dispose() {
       cluster.dispose();
+      // Wheels share one shape and material: collect, then dispose each once.
+      const geometries = new Set<THREE.BufferGeometry>();
+      const materials = new Set<THREE.Material>();
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          for (const m of [obj.material].flat()) (m as THREE.Material).dispose();
+          geometries.add(obj.geometry);
+          for (const m of [obj.material].flat()) materials.add(m as THREE.Material);
         }
       });
+      for (const g of geometries) g.dispose();
+      for (const m of materials) m.dispose();
     },
   };
 }

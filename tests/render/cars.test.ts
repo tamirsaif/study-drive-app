@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { buildCarBody, buildFarCar } from '../../src/render/cars/carBody';
+import { buildCarBody, buildFarCar, buildWheel } from '../../src/render/cars/carBody';
 import { wantsFarShape } from '../../src/render/cars/fleet';
 import { CAR_SHAPES, PLAYER_SHAPE } from '../../src/render/cars/shapes';
 import { CAR_MODELS } from '../../src/sim/vehicles/catalog';
@@ -28,8 +28,8 @@ describe('car shapes', () => {
   it.each(CAR_MODELS)('$kind stays cheap to draw, near and far', (model) => {
     const options = { shape: CAR_SHAPES[model.kind], width: model.width };
     const near = buildCarBody(options).geometry;
-    const far = buildFarCar(options);
-    expect(triangles(near)).toBeLessThan(700);
+    const far = buildFarCar(options).geometry;
+    expect(triangles(near)).toBeLessThan(800);
     expect(triangles(far)).toBeLessThan(40);
     for (const g of [near, far]) {
       const position = g.getAttribute('position');
@@ -57,5 +57,34 @@ describe('car shapes', () => {
     // Between the two limits a car keeps whichever shape it already has.
     expect(wantsFarShape(122 * 122, false)).toBe(false);
     expect(wantsFarShape(122 * 122, true)).toBe(true);
+  });
+
+  it.each(CAR_MODELS)('$kind has see-through glass and a soft shadow, kept apart', (model) => {
+    const options = { shape: CAR_SHAPES[model.kind], width: model.width };
+    const { overlay, wheels } = buildCarBody(options);
+    // Overlay colours carry an alpha: glass part see-through, shadow fading to nothing.
+    const color = overlay.getAttribute('color');
+    expect(color.itemSize).toBe(4);
+    const alphas = Array.from({ length: color.count }, (_, i) => color.getW(i));
+    expect(Math.min(...alphas)).toBe(0);
+    expect(alphas.some((a) => a > 0.4 && a < 0.8)).toBe(true);
+    // The shadow spreads past the body, so it has no hard edge at the car's outline.
+    const box = new THREE.Box3().setFromBufferAttribute(
+      overlay.getAttribute('position') as THREE.BufferAttribute,
+    );
+    expect(box.max.x).toBeGreaterThan(model.width / 2 + 0.3);
+    // Without wheels the body is lighter; the wheels sit where the body's were.
+    const bare = buildCarBody({ ...options, wheels: false }).geometry;
+    expect(triangles(bare)).toBeLessThan(triangles(buildCarBody(options).geometry) - 100);
+    expect(wheels.radius).toBe(CAR_SHAPES[model.kind].wheelRadius);
+  });
+
+  it('builds a round wheel centred on its axle', () => {
+    const g = buildWheel(0.35, 12);
+    const box =
+      g.boundingBox ??
+      new THREE.Box3().setFromBufferAttribute(g.getAttribute('position') as THREE.BufferAttribute);
+    expect(box.max.y).toBeCloseTo(0.35, 2);
+    expect(box.min.y).toBeCloseTo(-0.35, 2);
   });
 });

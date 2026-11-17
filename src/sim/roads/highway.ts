@@ -20,7 +20,7 @@ import {
 } from '../geometry';
 import type { Rng } from '../rng';
 import type { GraphBuilder } from './graphBuilder';
-import { laneOffsets, PROFILES } from './profiles';
+import { halfWidth, laneOffsets, PROFILES } from './profiles';
 import type { TurnKind } from './types';
 
 /** The ramp junction sits this far inside the highway's centerline. */
@@ -31,9 +31,18 @@ const FAR_SIDE_RAMP_SPREAD = 110;
 /** Bezier handle lengths for the ramp curves. */
 const RAMP_HIGHWAY_HANDLE = 45;
 const RAMP_JUNCTION_HANDLE = 30;
-const RAMP_SEGMENTS = 16;
-/** Arc corners are sampled every 7.5 degrees. */
-const CORNER_SEGMENTS = 12;
+const RAMP_SEGMENTS = 32;
+/** Flyovers cross the highway this far past where they leave it (m). */
+const FLYOVER_CROSS_AT = 75;
+/** Flyover centre lines run this far outside the highway's edge (m), so decks clear it. */
+const FLYOVER_CLEARANCE = 4.5;
+const FLYOVER_SEGMENTS = 14;
+/**
+ * Arc corners are made of straight pieces about this long (m). The car's steering
+ * smooths over 6 m (see vehicle/pose.ts), so pieces must be shorter than that or
+ * the wheel turns and straightens again at each one.
+ */
+const CORNER_PIECE = 4;
 
 export type { Side };
 
@@ -191,10 +200,11 @@ export function addHighway(
     const junction = interchanges[e.interchange]?.rampJunction as number;
     const { pos, dir } = pointAlong(line, e.s);
     const side = sideOfTravel(line, e.s, e.rampJunctionPos);
-    // Ramps leave from (and join) the lane on the side they are on.
-    const lane = side === 'right' ? 0 : hwLanes - 1;
-    const lanePos = add(pos, scale(rightOf(dir), at(offsets, lane)));
+    // Ramps to the far side fly over the highway: they leave (or join) from the right
+    // lane like any other ramp, climb beside the road, and cross it at full height.
     const elevated = side === 'left';
+    const lane = 0;
+    const lanePos = add(pos, scale(rightOf(dir), at(offsets, lane)));
 
     for (let i = 0; i < hwLanes; i++) {
       movementSpecs.push({
@@ -210,55 +220,50 @@ export function addHighway(
     if (e.kind === 'diverge') {
       const handleEnd = add(lanePos, scale(dir, RAMP_HIGHWAY_HANDLE));
       const arrive = normalize(sub(e.rampJunctionPos, handleEnd));
-      const ramp = builder.addRoad(
-        e.node,
-        junction,
-        sampleCubicBezier(
-          [
-            lanePos,
-            handleEnd,
-            sub(e.rampJunctionPos, scale(arrive, RAMP_JUNCTION_HANDLE)),
-            e.rampJunctionPos,
-          ],
-          RAMP_SEGMENTS,
-        ),
-        'ramp',
-        elevated,
-      );
+      const line = elevated
+        ? flyoverLine(lanePos, dir, pos, e.rampJunctionPos)
+        : sampleCubicBezier(
+            [
+              lanePos,
+              handleEnd,
+              sub(e.rampJunctionPos, scale(arrive, RAMP_JUNCTION_HANDLE)),
+              e.rampJunctionPos,
+            ],
+            RAMP_SEGMENTS,
+          );
+      const ramp = builder.addRoad(e.node, junction, line, 'ramp', elevated);
       movementSpecs.push({
         node: e.node,
         fromEdge: e.inEdge,
         fromLane: lane,
         toEdge: ramp,
         toLane: 0,
-        turn: side,
+        turn: 'right',
       });
     } else {
       const handleStart = sub(lanePos, scale(dir, RAMP_HIGHWAY_HANDLE));
       const leave = normalize(sub(handleStart, e.rampJunctionPos));
-      const ramp = builder.addRoad(
-        junction,
-        e.node,
-        sampleCubicBezier(
-          [
-            e.rampJunctionPos,
-            add(e.rampJunctionPos, scale(leave, RAMP_JUNCTION_HANDLE)),
-            handleStart,
-            lanePos,
-          ],
-          RAMP_SEGMENTS,
-        ),
-        'ramp',
-        elevated,
-      );
-      // Joining from the left means steering right onto the highway, and vice versa.
+      // A joining flyover is a leaving one driven backwards.
+      const line = elevated
+        ? flyoverLine(lanePos, scale(dir, -1), pos, e.rampJunctionPos).reverse()
+        : sampleCubicBezier(
+            [
+              e.rampJunctionPos,
+              add(e.rampJunctionPos, scale(leave, RAMP_JUNCTION_HANDLE)),
+              handleStart,
+              lanePos,
+            ],
+            RAMP_SEGMENTS,
+          );
+      const ramp = builder.addRoad(junction, e.node, line, 'ramp', elevated);
+      // Every ramp joins from the right, steering left onto the highway.
       movementSpecs.push({
         node: e.node,
         fromEdge: ramp,
         fromLane: 0,
         toEdge: e.outEdge,
         toLane: lane,
-        turn: side === 'left' ? 'right' : 'left',
+        turn: 'left',
       });
     }
   }
@@ -315,6 +320,55 @@ function lineOf(end: StreetEnd): number {
   return end.side === 'north' || end.side === 'south' ? end.i : end.j;
 }
 
+/**
+ * The line of a flyover ramp, from the highway's right lane at `start` (heading `dir`,
+ * beside `middle` on the highway's middle line) to a junction on the far side of the
+ * highway. Waypoints, in meters along the highway and out to the side:
+ * - it eases out beside the road, clear of the lanes, while it climbs;
+ * - it crosses the whole highway only once it is at full height (BRIDGE_HEIGHT is
+ *   reached after 45 m, see bridges.ts), well clear of the cars underneath;
+ * - it comes down on the far side into the junction.
+ */
+export function flyoverLine(start: Vec2, dir: Vec2, middle: Vec2, junction: Vec2): Polyline {
+  // "Out" points away from the junction, to the side the ramp leaves on.
+  const toJunction = sub(junction, middle);
+  const right = rightOf(dir);
+  const out = toJunction.x * right.x + toJunction.y * right.y > 0 ? scale(right, -1) : right;
+  const point = (along: number, side: number): Vec2 =>
+    add(middle, add(scale(dir, along), scale(out, side)));
+  const ahead = Math.max(0, (junction.x - middle.x) * dir.x + (junction.y - middle.y) * dir.y);
+  const cross = Math.min(FLYOVER_CROSS_AT, ahead - 35);
+  const beside = halfWidth('highway') + FLYOVER_CLEARANCE;
+  const waypoints = [start, point(cross - 30, beside), point(cross, -beside), junction];
+  return hermiteThrough(waypoints, dir);
+}
+
+/**
+ * A smooth curve through `points`, starting along `startDir`: each piece is a cubic
+ * whose end directions are shared with its neighbours, so the heading never jumps.
+ */
+function hermiteThrough(points: Vec2[], startDir: Vec2): Polyline {
+  const tangent = (i: number): Vec2 => {
+    const prev = at(points, Math.max(0, i - 1));
+    const next = at(points, Math.min(points.length - 1, i + 1));
+    if (i === 0) return scale(normalize(startDir), distance(at(points, 0), at(points, 1)));
+    return scale(sub(next, prev), i === points.length - 1 ? 1 : 0.5);
+  };
+  const out: Polyline = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = at(points, i);
+    const b = at(points, i + 1);
+    const ta = tangent(i);
+    const tb = tangent(i + 1);
+    const piece = sampleCubicBezier(
+      [a, add(a, scale(ta, 1 / 3)), sub(b, scale(tb, 1 / 3)), b],
+      FLYOVER_SEGMENTS,
+    );
+    out.push(...(i === 0 ? piece : piece.slice(1)));
+  }
+  return out;
+}
+
 /** Is `point` to the left or right of someone driving along `line` at distance s? */
 function sideOfTravel(line: Polyline, s: number, point: Vec2): 'left' | 'right' {
   const { pos, dir } = pointAlong(line, s);
@@ -330,9 +384,10 @@ function roundedRectLoop(r: Rect, radius: number): Polyline {
     [vec(r.minX + radius, r.minY + radius), Math.PI], // south-west
   ];
   const points: Polyline = [vec(r.minX + radius, r.minY)];
+  const pieces = Math.max(12, Math.ceil((radius * Math.PI) / 2 / CORNER_PIECE));
   for (const [centre, startAngle] of corners) {
-    for (let k = 0; k <= CORNER_SEGMENTS; k++) {
-      const a = startAngle + (k / CORNER_SEGMENTS) * (Math.PI / 2);
+    for (let k = 0; k <= pieces; k++) {
+      const a = startAngle + (k / pieces) * (Math.PI / 2);
       points.push(add(centre, vec(Math.cos(a) * radius, Math.sin(a) * radius)));
     }
   }

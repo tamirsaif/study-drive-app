@@ -369,6 +369,28 @@ Scenery is placed by the simulation (`src/sim/city/scenery/`, tested in `tests/s
 - **GPS and map.** The dashboard GPS redraws 30 times a second from a pre-drawn road picture (under 1 ms), and turns smoothly. The full map (Map button or G) shows the whole city, the road driven, the route ahead, the parking spot and the car live.
 - **Bayside details.** By day, neon shop signs show their coloured glass letters instead of a black panel. Fountains have a visible pool, a jet, falling water and slow rings on the pool.
 
+### Home screen, billboards and road polish (November 2026)
+
+- **Study Drive home screen** (`src/ui/HomeScreen.tsx`). The app is now called Study Drive. It opens on the name and a Begin now button over a collage of pictures of the city. Begin now opens the setup on the same background:
+  - a big timer dial (drag round the ring, the − and + buttons, arrow keys, or a preset), with the time you'll park;
+  - the city, each choice with a little map of it (`src/ui/cityThumbnails.ts`);
+  - the time of day, each with a picture of the skyline at that time;
+  - route, traffic and weather, and cards for what's still coming (radio, car sounds, coffee breaks);
+  - a Start bar that is always in reach.
+- **Pictures from the city itself.** There are no image files: once per page, the 3D engine takes about a dozen pictures of the current city (`takePhotos` in `scene.ts`, viewpoints in `src/render/photoSpots.ts`) and hands them to React through `src/state/photos.ts`. That takes a moment while the home screen fades in.
+- **Billboards** (`src/sim/city/billboards.ts`, drawn by `src/render/billboards.ts`): lit adverts for made-up brands, on flat roofs along the main streets and in V-shaped pairs on posts beside the highway, at least 150 m apart. Two draw calls for all of them.
+- **Stadium.** Ribs round the wall, four gates, "BAY STADIUM" on the upper wall, a made-up home team (the Mariners) over the main gates, team banners and four floodlight towers.
+- **Cars.**
+  - The black rectangle under every car is now a soft shadow that fades out past the car's outline.
+  - Windows are tinted see-through glass, with a simple cabin behind them (door panels, seats, headliner, dashboard).
+  - Moving cars' wheels spin with their speed, and the front ones steer. The player's car does the same (visible in the chase view).
+  - The glass, the shadows and the wheels are separate meshes, so traffic costs 5 draw calls (was 3) and parked cars 2 (was 1).
+- **Turning like a car.** Other cars point from their rear axle to their front axle, both on the path (`TrackTable.pose`). Through a corner they swing round instead of spinning on the spot, and they tilt nose-up or nose-down on ramps.
+- **Flyover ramps.** Ramps to the far side of the highway used to start climbing in the median and crossed the other carriageway only 1–4 m up, so cars drove through them. Now they leave from the right lane, climb beside the highway, and cross it at full height (`flyoverLine` in `highway.ts`, tested in `tests/sim/flyovers.test.ts`). Their decks are solid concrete with barriers, on piers that never stand on a road.
+- **Steady steering on the big highway corners.** The corners were made of 33 m straight pieces, longer than the steering's 6 m smoothing, so the wheel rocked. They are now 4 m pieces, and the rocking fell from 0.26 to 0.02 radians.
+- **Parking straight.** The heading smoothing used to reach back into the pull-in curve, leaving parked cars about 6.6° crooked. Now it shrinks near either end of the route, and pull-ins end with a short straight piece.
+- **Measured** (dev build, Apple M5, Bayside, night, light traffic, a whole 25-minute trip): at most 145 draw calls, 392k triangles on average, and a peak of 504k on a few frames downtown and on the bridge approach (it was about 485k before). That's just over the 500k budget; the new parts add about 15–20k (ramp decks 8k, billboards 3k, traffic wheels 2k, stadium 1k).
+
 ## Build phases
 
 Ten phases, each ending in something you can run and see. Each phase is one or a few Claude Code sessions plus your review.

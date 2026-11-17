@@ -56,6 +56,8 @@ export interface RouteSegment {
 
 /** Length of the curve from a parking spot to the road and back. */
 export const PULL_LENGTH = 12;
+/** Pulling in ends, and pulling out starts, with this much straight driving (m). */
+const SQUARE_LENGTH = 1.5;
 /** Speed for pulling in and out of a spot. */
 export const PULL_SPEED = 3;
 /** Driving speed inside a parking lot: walking pace plus a little (m/s). */
@@ -304,11 +306,17 @@ function pullSegment(
   b: Vec2,
   dirB: Vec2,
 ): RouteSegment {
-  const handle = distance(a, b) * 0.4;
-  const path = sampleCubicBezier(
-    [a, add(a, scale(dirA, handle)), sub(b, scale(dirB, handle)), b],
+  // The spot end is a short straight piece, so the car stands square in its spot.
+  const spotEnd = kind === 'pullIn' ? b : a;
+  const spotDir = kind === 'pullIn' ? dirB : dirA;
+  const straight = scale(spotDir, kind === 'pullIn' ? -SQUARE_LENGTH : SQUARE_LENGTH);
+  const [p, q] = kind === 'pullIn' ? [a, add(b, straight)] : [add(a, straight), b];
+  const handle = distance(p, q) * 0.4;
+  const curve = sampleCubicBezier(
+    [p, add(p, scale(dirA, handle)), sub(q, scale(dirB, handle)), q],
     10,
   );
+  const path = kind === 'pullIn' ? [...curve, spotEnd] : [spotEnd, ...curve];
   const length = polylineLength(path);
   return {
     kind,

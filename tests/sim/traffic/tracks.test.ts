@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { at, distance } from '../../../src/sim/geometry';
+import { angleDiff, at, distance } from '../../../src/sim/geometry';
 import { TrackTable } from '../../../src/sim/traffic/tracks';
 import { cityFor } from '../cities';
 
@@ -48,5 +48,29 @@ describe('tracks', () => {
     expect(distance(end, laneEnd)).toBeLessThan(0.5);
     const start = table.pose(a, 0, 1).pos;
     expect(distance(start, at(at(edge.laneCenterlines, 0), 0))).toBeLessThan(0.5);
+  });
+
+  it('turns cars smoothly through a corner, front wheels steering into it', () => {
+    const turns = city.graph.movements.filter((m) => m.turn !== 'straight').slice(0, 40);
+    for (const m of turns) {
+      const id = table.movementTrack(m.id);
+      let last = table.pose(id, -3, m.toLane);
+      for (let u = -2.5; u <= table.get(id).length + 3; u += 0.5) {
+        const pose = table.pose(id, u, m.toLane);
+        // No sudden jumps in the body's direction, even where curve pieces meet.
+        expect(Math.abs(angleDiff(last.heading, pose.heading))).toBeLessThan(0.12);
+        last = pose;
+      }
+      // Halfway round, the front wheels point into the turn.
+      const middle = table.pose(id, table.get(id).length / 2, m.toLane);
+      expect(Math.sign(middle.steer)).toBe(m.turn === 'left' ? 1 : -1);
+    }
+  });
+
+  it('tilts cars nose-down on the way down a flyover ramp', () => {
+    const ramp = city.graph.edges.find((e) => e.type === 'ramp' && e.elevated)!;
+    const id = table.laneTrack(ramp.id, 0);
+    expect(table.pose(id, 20, 0).pitch).toBeGreaterThan(0.02);
+    expect(table.pose(id, ramp.length - 20, 0).pitch).toBeLessThan(-0.02);
   });
 });

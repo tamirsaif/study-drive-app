@@ -5,7 +5,7 @@ import { BreakScreen } from './BreakScreen';
 import { DebugMap } from './DebugMap';
 import { DriveOverlay } from './DriveOverlay';
 import { Scene } from './Scene';
-import { SetupScreen } from './SetupScreen';
+import { HomeScreen } from './HomeScreen';
 import { StreetLab } from './StreetLab';
 import { TripComplete } from './TripComplete';
 
@@ -47,7 +47,7 @@ function StudyApp() {
         // A new key per screen gives each its own engine (preview vs drive).
         <Scene key={screen} session={session} mode={screen === 'driving' ? 'drive' : 'preview'} />
       )}
-      {screen === 'setup' && <SetupScreen session={session} />}
+      {screen === 'setup' && <HomeScreen session={session} />}
       {screen === 'driving' && <DriveOverlay session={session} />}
       {screen === 'complete' && <TripComplete session={session} />}
       {screen === 'break' && <BreakScreen session={session} />}

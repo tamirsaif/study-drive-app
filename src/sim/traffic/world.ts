@@ -285,6 +285,8 @@ export class TrafficWorld {
       },
       heading: before.heading + turn * k,
       height: before.height + (now.height - before.height) * k,
+      pitch: before.pitch + (now.pitch - before.pitch) * k,
+      steer: before.steer + (now.steer - before.steer) * k,
     };
   }
 

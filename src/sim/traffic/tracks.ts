@@ -1,7 +1,7 @@
 import type { City } from '../city/generateCity';
 import {
+  angleDiff,
   at,
-  headingOf,
   lerp,
   pointAlong,
   polylineLength,
@@ -56,7 +56,18 @@ export interface TrackPose {
   pos: Vec2;
   heading: number;
   height: number;
+  /** Nose-up angle on a sloping ramp (radians). */
+  pitch: number;
+  /** Front-wheel angle, positive to the left (radians). */
+  steer: number;
 }
+
+/** Half the distance between a car's axles (m). */
+const HALF_WHEELBASE = 1.35;
+/** The front wheels point at the path this far ahead of them (m). */
+const STEER_LOOK = 1;
+/** Front wheels turn at most this far (radians). */
+const MAX_STEER = 0.6;
 
 export class TrackTable {
   readonly tracks: Track[] = [];
@@ -130,28 +141,60 @@ export class TrackTable {
   }
 
   /**
-   * Exact pose for drawing. On a lane, `exitLane` different from the track's lane means
-   * the car is changing lanes: it eases across in the middle half of the edge, the same
-   * way the player's route does (see edgeSegment).
+   * Exact pose for drawing, the way a real car sits on its path: the rear and front
+   * axles both follow the lane, and the body points from one to the other. Through
+   * a turn the car then swings round like a real car instead of spinning on the spot,
+   * and the heading stays steady across the short straight pieces a curve is made of.
+   * The front wheels steer toward where the path goes next.
    */
   pose(id: number, u: number, exitLane: number): TrackPose {
+    const centre = this.pointAt(id, u, exitLane);
+    const rear = this.pointAt(id, u - HALF_WHEELBASE, exitLane).pos;
+    const front = this.pointAt(id, u + HALF_WHEELBASE, exitLane).pos;
+    const ahead = this.pointAt(id, u + HALF_WHEELBASE + STEER_LOOK, exitLane).pos;
+    const heading = Math.atan2(front.y - rear.y, front.x - rear.x);
+    const frontDir = Math.atan2(ahead.y - front.y, ahead.x - front.x);
+    const rise =
+      this.pointAt(id, u + 2, exitLane).height - this.pointAt(id, u - 2, exitLane).height;
+    return {
+      pos: centre.pos,
+      heading,
+      height: centre.height,
+      pitch: Math.atan2(rise, 4),
+      steer: Math.max(-MAX_STEER, Math.min(MAX_STEER, angleDiff(heading, frontDir))),
+    };
+  }
+
+  /**
+   * Position, direction and road height at u along a track. Beyond either end the
+   * track carries straight on, which is where the next track (whose ends line up
+   * with it, see turns.ts) continues.
+   */
+  private pointAt(
+    id: number,
+    u: number,
+    exitLane: number,
+  ): { pos: Vec2; dir: Vec2; height: number } {
     const t = this.get(id);
+    if (u < 0 || u > t.length) {
+      const end = this.pointAt(id, u < 0 ? 0 : t.length, exitLane);
+      const over = u < 0 ? u : u - t.length;
+      return { ...end, pos: { x: end.pos.x + end.dir.x * over, y: end.pos.y + end.dir.y * over } };
+    }
     if (t.kind === 'movement') {
       const m = at(this.city.graph.movements, t.movement);
       const { pos, dir } = pointAlong(m.path, u);
-      return { pos, heading: headingOf(dir), height: 0 };
+      return { pos, dir, height: 0 };
     }
     const edge = at(this.city.graph.edges, t.edge);
     const height = edge.elevated ? bridgeHeight(u, edge.length, edge.peak) : 0;
     const a = laneAt(edge.laneCenterlines, t.lane, u, edge.length);
-    if (exitLane === t.lane) return { pos: a.pos, heading: headingOf(a.dir), height };
+    if (exitLane === t.lane) return { pos: a.pos, dir: a.dir, height };
+    // Changing lanes: ease across in the middle half of the edge, as the player does.
     const b = laneAt(edge.laneCenterlines, exitLane, u, edge.length);
     const x = Math.min(1, Math.max(0, (u / edge.length - 0.25) / 0.5));
     const eased = x * x * (3 - 2 * x);
-    // Steer slightly toward the new lane while crossing over.
-    const sideways = at(edge.laneOffsets, exitLane) - at(edge.laneOffsets, t.lane);
-    const slope = (sideways * 6 * x * (1 - x)) / (0.5 * edge.length);
-    return { pos: lerp(a.pos, b.pos, eased), heading: headingOf(a.dir) - Math.atan(slope), height };
+    return { pos: lerp(a.pos, b.pos, eased), dir: a.dir, height };
   }
 }
 

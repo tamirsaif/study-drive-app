@@ -137,21 +137,31 @@ export function buildCityProps(city: City): CityProps {
   }
 
   // Parked cars: the same types and paints as the traffic, each fixed by its own roll.
+  // Their glass and soft shadows are a second, see-through batch.
   const carBatch = createCarBatch(parkedCars.length, createCarMaterial());
+  const glassBatch = createCarBatch(
+    parkedCars.length,
+    createCarMaterial({ seeThrough: true, doubleSided: true }),
+    'overlay',
+  );
   const carSpots = parkedCars.map((c) => {
     const style = carStyleFromRoll(c.style);
     const id = carBatch.mesh.addInstance(carBatch.nearIds[style.model] as number);
+    const glassId = glassBatch.mesh.addInstance(glassBatch.nearIds[style.model] as number);
     const [x, , z] = toWorld(c.pos);
     // Car models face −z; heading 0 (east) needs a quarter turn, as in coords.ts.
-    carBatch.mesh.setMatrixAt(id, place(x, 0, z, c.heading - Math.PI / 2, 1, 1, 1));
+    const matrix = place(x, 0, z, c.heading - Math.PI / 2, 1, 1, 1);
+    carBatch.mesh.setMatrixAt(id, matrix);
+    glassBatch.mesh.setMatrixAt(glassId, matrix);
     carBatch.mesh.setColorAt(id, paintColor(style.paint));
-    return { id, x, z, model: style.model, far: false };
+    return { id, glassId, x, z, model: style.model, far: false };
   });
   // The batch skips cars out of view itself, so the mesh as a whole is never skipped.
   carBatch.mesh.frustumCulled = false;
   carBatch.mesh.castShadow = true;
   carBatch.mesh.receiveShadow = true;
-  if (parkedCars.length > 0) group.add(carBatch.mesh);
+  glassBatch.mesh.frustumCulled = false;
+  if (parkedCars.length > 0) group.add(carBatch.mesh, glassBatch.mesh);
 
   const lightState = { night: 0, wet: 0 };
   const updateLights = (): void => {
@@ -179,6 +189,8 @@ export function buildCityProps(city: City): CityProps {
         car.far = far;
         const ids = far ? carBatch.farIds : carBatch.nearIds;
         carBatch.mesh.setGeometryIdAt(car.id, ids[car.model] as number);
+        const glassIds = far ? glassBatch.farIds : glassBatch.nearIds;
+        glassBatch.mesh.setGeometryIdAt(car.glassId, glassIds[car.model] as number);
       }
     },
     dispose() {
@@ -193,6 +205,7 @@ export function buildCityProps(city: City): CityProps {
       });
       // The car batch also owns textures holding each car's position and colour.
       carBatch.mesh.dispose();
+      glassBatch.mesh.dispose();
       for (const g of geometries) g.dispose();
       for (const m of materials) {
         (m as THREE.MeshBasicMaterial).map?.dispose();

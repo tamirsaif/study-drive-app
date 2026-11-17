@@ -74,6 +74,7 @@ describe('random walk', () => {
     const normal = average('normal');
     const prefer = average('preferHighways');
     expect(prefer).toBeGreaterThan(normal * 2);
-    expect(prefer).toBeGreaterThan(0.4);
+    // Flyover ramps are longer than the old ones, so a little more time is spent on ramps.
+    expect(prefer).toBeGreaterThan(0.37);
   });
 });

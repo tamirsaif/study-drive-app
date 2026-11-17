@@ -34,8 +34,28 @@ export function setCarSky(preset: LightingPreset): void {
   sky.uCarSunDir.value.copy(sunDirection(preset));
 }
 
-export function createCarMaterial(): THREE.MeshLambertMaterial {
-  const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+/**
+ * @param seeThrough for the see-through parts (glass and the soft shadow, see
+ *   carBody.ts): blended over what's behind them, using the alpha in their colours.
+ * @param doubleSided glass seen from both sides, so the far window tints the view
+ *   through the near one.
+ */
+export function createCarMaterial({
+  seeThrough = false,
+  doubleSided = false,
+}: { seeThrough?: boolean; doubleSided?: boolean } = {}): THREE.MeshLambertMaterial {
+  const material = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    transparent: seeThrough,
+    depthWrite: !seeThrough,
+    side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+  });
+  if (seeThrough) {
+    // Lifted a touch off the road and the body, so the shadow and glass never flicker.
+    material.polygonOffset = true;
+    material.polygonOffsetFactor = -1;
+    material.polygonOffsetUnits = -2;
+  }
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, sky);
     shader.vertexShader = shader.vertexShader
@@ -48,7 +68,11 @@ export function createCarMaterial(): THREE.MeshLambertMaterial {
       .replace(
         '#include <color_vertex>',
         /* glsl */ `
-        vColor = vec4(color, 1.0);
+        #ifdef USE_COLOR_ALPHA
+          vColor = color;
+        #else
+          vColor = vec4(color, 1.0);
+        #endif
         vec3 carPaint = vec3(1.0);
         #ifdef USE_INSTANCING_COLOR
           carPaint = instanceColor.rgb;
@@ -85,6 +109,8 @@ export function createCarMaterial(): THREE.MeshLambertMaterial {
           float facing = clamp(dot(toEye, normal), 0.0, 1.0);
           float amount = vCarGloss * (0.1 + 0.75 * pow(1.0 - facing, 3.0));
           outgoingLight = mix(outgoingLight, mirrored, amount);
+          // Glass seen at a glancing angle is mostly reflection, so it hides more.
+          diffuseColor.a = min(1.0, diffuseColor.a + amount * 0.6);
           // A wide, soft highlight toward the sun: the sheen on a bonnet or roof.
           outgoingLight += vCarGloss * uCarSun * 0.1 * pow(max(dot(ray, uCarSunDir), 0.0), 16.0);
         }

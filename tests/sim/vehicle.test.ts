@@ -108,6 +108,47 @@ describe('car pose', () => {
     expect(checked).toBeGreaterThan(50);
   });
 
+  it('holds one steady wheel angle round the big highway corners, without rocking', () => {
+    // Corners are arcs made of straight pieces. If the pieces were longer than the
+    // steering's smoothing, the wheel would turn, straighten and turn again.
+    const city = cityFor(4);
+    const trip = new Trip({ city, duration: 1500, preference: 'preferHighways', seed: 4 });
+    trip.advanceTo(10);
+    const route = trip.route;
+    let worst = 0;
+    let checked = 0;
+    route.segments.forEach((seg, i) => {
+      if (seg.kind !== 'edge' || at(city.graph.edges, seg.ref).type !== 'highway') return;
+      const wheel: number[] = [];
+      for (let s = route.startOf(i) + 10; s < route.startOf(i) + seg.length - 10; s += 1) {
+        wheel.push(steeringWheelAngle(poseAt(route, s, 25).curvature));
+      }
+      // Compare each angle with the average over the 21 m around it.
+      for (let k = 10; k < wheel.length - 10; k++) {
+        const mean = wheel.slice(k - 10, k + 11).reduce((a, b) => a + b, 0) / 21;
+        worst = Math.max(worst, Math.abs((wheel[k] as number) - mean));
+        if (Math.abs(mean) > 0.1) checked++;
+      }
+    });
+    expect(checked).toBeGreaterThan(50);
+    expect(worst).toBeLessThan(0.06);
+  });
+
+  it('parks square to the spot, at the curb and in a lot, and leaves square too', () => {
+    const kinds = new Set<string>();
+    for (let tripSeed = 1; tripSeed <= 12; tripSeed++) {
+      const { trip } = drive(1, tripSeed, 2);
+      const spot = trip.spot;
+      if (!spot) throw new Error('trip never chose a spot');
+      kinds.add(spot.approach ? 'lot' : 'curb');
+      const parked = poseAt(trip.route, trip.distance, 0);
+      expect(Math.abs(angleDiff(parked.heading, spot.heading))).toBeLessThan(0.01);
+      const leaving = poseAt(trip.route, 0, 0);
+      expect(Math.abs(angleDiff(leaving.heading, trip.startSpot.heading))).toBeLessThan(0.01);
+    }
+    expect(kinds).toEqual(new Set(['lot', 'curb']));
+  });
+
   it('limits the steering wheel to about one and a half turns each way', () => {
     expect(steeringWheelAngle(10)).toBeCloseTo(3 * Math.PI);
     expect(steeringWheelAngle(-10)).toBeCloseTo(-3 * Math.PI);

@@ -18,15 +18,25 @@ interface Finish {
   /** 1: tinted by each car's paint colour. */
   paint: number;
   gloss: number;
+  /** See-through parts only: how opaque (0–1). */
+  alpha?: number;
 }
 
-const finish = (hex: string, gloss: number, paint = 0): Finish => ({
+const finish = (hex: string, gloss: number, paint = 0, alpha?: number): Finish => ({
   color: new THREE.Color(hex),
   paint,
   gloss,
+  alpha,
 });
 
-const GLASS = finish('#0e1319', 1);
+/** Tinted glass: you can make out the seats and the windows on the far side. */
+const GLASS = finish('#141c24', 1, 0, 0.55);
+/** The far-away box's windows, which have nothing behind them: solid. */
+const SOLID_GLASS = finish('#0e1319', 1);
+/** Inside the cabin, seen through the glass. */
+const INTERIOR = finish('#1d1f23', 0);
+const HEADLINER = finish('#4a4b4f', 0);
+const SEAT = finish('#26272b', 0.05);
 const TYRE = finish('#0f1012', 0);
 const ARCH = finish('#060607', 0);
 const UNDERBODY = finish('#0b0c0e', 0);
@@ -41,8 +51,11 @@ const PLATE = finish('#d9d8cf', 0.1);
 const MIRROR = finish('#8fa0b0', 1);
 const BED = finish('#17191c', 0.05);
 const TRIM = finish('#08090a', 0.5);
-/** The dark patch of road under a car, where no light reaches. */
-const SHADOW = finish('#050506', 0);
+/** The soft dark patch of road under a car, where little light reaches. */
+const SHADOW_CORE = finish('#000000', 0, 0, 0.72);
+const SHADOW_EDGE = finish('#000000', 0, 0, 0);
+/** The soft shadow reaches this far (m) beyond the car's outline, fading out. */
+const SHADOW_SPREAD = 0.45;
 const TAXI_SIGN = finish('#f1e3a0', 0.2);
 
 /** Small parts stand this far off the body (m), so they never flicker against it far away. */
@@ -61,10 +74,26 @@ export interface LampPair {
   height: number;
 }
 
+/** Where the wheels go, for wheels drawn on their own (so they can spin and steer). */
+export interface WheelLayout {
+  radius: number;
+  /** z of the front and rear axle, in car coordinates (front is −z). */
+  axles: [number, number];
+  /** x of the middle of the right-hand tyres (the left ones mirror it). */
+  x: number;
+}
+
 export interface CarBuild {
+  /** The solid car: drawn with an ordinary, opaque material. */
   geometry: THREE.BufferGeometry;
+  /**
+   * The see-through parts: tinted windows and the soft shadow on the road. They need
+   * a transparent material, so they are a separate shape. Colours carry an alpha.
+   */
+  overlay: THREE.BufferGeometry;
   head: LampPair;
   tail: LampPair;
+  wheels: WheelLayout;
 }
 
 export interface CarBuildOptions {
@@ -75,6 +104,10 @@ export interface CarBuildOptions {
   paint?: THREE.Color;
   /** Sides of each wheel: more is rounder (for the car you see up close). */
   wheelSides?: number;
+  /** False: leave the wheels out (they are drawn separately, spinning). Arches stay. */
+  wheels?: boolean;
+  /** False: no simple cabin behind the glass (the player's car has a real one). */
+  interior?: boolean;
 }
 
 type V3 = [number, number, number];
@@ -85,14 +118,34 @@ class Skin {
   private readonly normal: number[] = [];
   private readonly color: number[] = [];
   private readonly carMask: number[] = [];
+  /** See-through skins store an alpha with each colour. */
+  private readonly withAlpha: boolean;
+  /** Where see-through parts go, when this skin is the solid one. */
+  private readonly seeThrough: Skin | null;
+
+  constructor(withAlpha = false, seeThrough: Skin | null = null) {
+    this.withAlpha = withAlpha;
+    this.seeThrough = seeThrough;
+  }
 
   /** A triangle with its own corner normals (for smooth surfaces). */
   smooth(a: V3, b: V3, c: V3, na: V3, nb: V3, nc: V3, f: Finish): void {
-    this.position.push(...a, ...b, ...c);
-    this.normal.push(...na, ...nb, ...nc);
+    if (f.alpha !== undefined && this.seeThrough) {
+      this.seeThrough.smooth(a, b, c, na, nb, nc, f);
+      return;
+    }
+    this.smoothCorners([a, b, c], [na, nb, nc], [f, f, f]);
+  }
+
+  /** A triangle whose corners may each have their own finish (for fading edges). */
+  smoothCorners(p: [V3, V3, V3], n: [V3, V3, V3], f: [Finish, Finish, Finish]): void {
     for (let i = 0; i < 3; i++) {
-      this.color.push(f.color.r, f.color.g, f.color.b);
-      this.carMask.push(f.paint, f.gloss);
+      const fi = f[i] as Finish;
+      this.position.push(...(p[i] as V3));
+      this.normal.push(...(n[i] as V3));
+      this.color.push(fi.color.r, fi.color.g, fi.color.b);
+      if (this.withAlpha) this.color.push(fi.alpha ?? 1);
+      this.carMask.push(fi.paint, fi.gloss);
     }
   }
 
@@ -152,7 +205,7 @@ class Skin {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.position, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.normal, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.color, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.color, this.withAlpha ? 4 : 3));
     g.setAttribute('carMask', new THREE.Float32BufferAttribute(this.carMask, 2));
     // Share identical corners between triangles: about a third of the memory.
     const merged = mergeVertices(g, 1e-4);
@@ -195,8 +248,16 @@ function ringAt(s: Station, half: number, floor: number): Array<[number, number]
   ];
 }
 
-export function buildCarBody({ shape, width, paint, wheelSides = 10 }: CarBuildOptions): CarBuild {
-  const skin = new Skin();
+export function buildCarBody({
+  shape,
+  width,
+  paint,
+  wheelSides = 10,
+  wheels = true,
+  interior = true,
+}: CarBuildOptions): CarBuild {
+  const overlay = new Skin(true);
+  const skin = new Skin(false, overlay);
   const half = width / 2;
   const body: Finish = paint
     ? { color: paint, paint: 0, gloss: 0.55 }
@@ -389,12 +450,106 @@ export function buildCarBody({ shape, width, paint, wheelSides = 10 }: CarBuildO
 
   // --- Wheels and the dark arches behind them. ---
   for (const z of shape.axles) {
-    for (const side of [-1, 1]) addWheel(skin, side, z, shape.wheelRadius, half, floor, wheelSides);
+    for (const side of [-1, 1]) {
+      addArch(skin, side, z, shape.wheelRadius, half, floor);
+      if (wheels) addWheel(skin, side, z, shape.wheelRadius, half, wheelSides);
+    }
   }
 
   addDoorGaps(skin, shape, half);
-  addGroundShadow(skin, half, first.z, last.z);
-  return { geometry: skin.build(), head, tail };
+  if (interior) addInterior(skin, stations, half, floor);
+  addGroundShadow(overlay, half, first.z, last.z);
+  return {
+    geometry: skin.build(),
+    overlay: overlay.build(),
+    head,
+    tail,
+    wheels: {
+      radius: shape.wheelRadius,
+      axles: shape.axles,
+      x: half + WHEEL_OUT - TYRE_WIDTH / 2,
+    },
+  };
+}
+
+/**
+ * A wheel on its own, for drawing separately: centred on its axle, which runs along
+ * x, with the outer face toward +x. Mirror it (turn it half round) for the left side.
+ */
+export function buildWheel(radius: number, sides: number): THREE.BufferGeometry {
+  const skin = new Skin();
+  addWheel(skin, 1, 0, radius, TYRE_WIDTH / 2 - WHEEL_OUT, sides);
+  const g = skin.build();
+  // addWheel stands the wheel on the road; centre it on its axle instead.
+  g.translate(0, -radius, 0);
+  g.computeBoundingSphere();
+  return g;
+}
+
+/**
+ * What you see of the cabin through the tinted glass: dark door panels up to the
+ * window line, a pale headliner, the dashboard, and the seats as one block per row.
+ * About thirty triangles: hundreds of parked cars carry this, so it stays lean. The
+ * door panels stop at the windows, so you still see out through the far side.
+ */
+function addInterior(skin: Skin, stations: Station[], half: number, floor: number): void {
+  const cabin = stations.filter((s) => s.top - s.belt > 0.3);
+  if (cabin.length < 2) return;
+  const front = (cabin[0] as Station).z;
+  const back = (cabin[cabin.length - 1] as Station).z;
+  const belt = Math.min(...cabin.map((s) => s.belt));
+  const roof = Math.min(...cabin.map((s) => s.top)) - 0.07;
+  const inner = half * 0.86;
+  const bottom = floor + 0.25;
+  // Door panels and the parcel shelf behind the rear seats, facing into the cabin.
+  for (const side of [-1, 1]) {
+    const x = side * inner;
+    skin.quad(
+      [x, bottom, front],
+      [x, bottom, back],
+      [x, belt, back],
+      [x, belt, front],
+      [-side, 0, 0],
+      INTERIOR,
+    );
+  }
+  skin.quad(
+    [-inner, bottom, back],
+    [inner, bottom, back],
+    [inner, belt, back],
+    [-inner, belt, back],
+    [0, 0, -1],
+    INTERIOR,
+  );
+  // Headliner, and the top of the dashboard under the windshield.
+  skin.quad(
+    [-inner, roof, front],
+    [inner, roof, front],
+    [inner, roof, back],
+    [-inner, roof, back],
+    [0, -1, 0],
+    HEADLINER,
+  );
+  skin.quad(
+    [-inner, belt, front],
+    [inner, belt, front],
+    [inner, belt, front + 0.45],
+    [-inner, belt, front + 0.45],
+    [0, 1, 0],
+    INTERIOR,
+  );
+  // One block per row of seats, up to about head height.
+  const length = back - front;
+  if (length < 1.2) return;
+  const seatTop = Math.min(roof - 0.12, belt + 0.38);
+  const rows = length > 1.9 ? [0.5, 0.82] : [0.55];
+  for (const share of rows) {
+    skin.box(
+      [0, (bottom + seatTop) / 2, front + length * share],
+      [inner * 1.85, seatTop - bottom, 0.16],
+      SEAT,
+    );
+  }
 }
 
 /**
@@ -402,8 +557,12 @@ export function buildCarBody({ shape, width, paint, wheelSides = 10 }: CarBuildO
  * triangles. Beyond roughly 150 m a car is a couple of dozen pixels wide, and the
  * two are hard to tell apart.
  */
-export function buildFarCar({ shape, width }: CarBuildOptions): THREE.BufferGeometry {
+export function buildFarCar({ shape, width }: CarBuildOptions): {
+  geometry: THREE.BufferGeometry;
+  overlay: THREE.BufferGeometry;
+} {
   const skin = new Skin();
+  const overlay = new Skin(true);
   const body: Finish = { color: new THREE.Color(1, 1, 1), paint: 1, gloss: 0.55 };
   const { stations, floor } = shape;
   const first = stations[0] as Station;
@@ -424,24 +583,46 @@ export function buildFarCar({ shape, width }: CarBuildOptions): THREE.BufferGeom
     skin.box(
       [0, (belt + top) / 2, (z0 + z1) / 2],
       [width * 0.84, top - belt, z1 - z0],
-      shape.rearDoorGlass ? body : GLASS,
+      shape.rearDoorGlass ? body : SOLID_GLASS,
     );
   }
-  addGroundShadow(skin, width / 2, first.z, last.z);
-  return skin.build();
+  addGroundShadow(overlay, width / 2, first.z, last.z);
+  return { geometry: skin.build(), overlay: overlay.build() };
 }
 
-/** The road right under a car is always dark; without this, cars seem to float. */
+/**
+ * The soft shadow on the road under a car: darkest right underneath, fading out
+ * just past its outline. Without it cars seem to float; with a hard-edged patch
+ * they look like they're parked on a black mat.
+ */
 function addGroundShadow(skin: Skin, half: number, front: number, back: number): void {
-  const [x, y] = [half - 0.03, 0.035];
-  skin.quad(
-    [-x, y, front + 0.1],
-    [x, y, front + 0.1],
-    [x, y, back - 0.1],
-    [-x, y, back - 0.1],
-    [0, 1, 0],
-    SHADOW,
-  );
+  const y = 0.035;
+  const up: V3 = [0, 1, 0];
+  // The core is a little inside the outline; the edge a little outside it.
+  const core = { x: half - 0.15, z0: front + 0.35, z1: back - 0.35 };
+  const edge = { x: half + SHADOW_SPREAD, z0: front - SHADOW_SPREAD, z1: back + SHADOW_SPREAD };
+  const ring = (r: { x: number; z0: number; z1: number }): V3[] => [
+    [-r.x, y, r.z0],
+    [r.x, y, r.z0],
+    [r.x, y, r.z1],
+    [-r.x, y, r.z1],
+  ];
+  const inner = ring(core);
+  const outer = ring(edge);
+  const tri = (a: V3, b: V3, c: V3, fa: Finish, fb: Finish, fc: Finish): void => {
+    // Wound to face up (counter-clockwise seen from above, where −z is "up the page").
+    skin.smoothCorners([a, c, b], [up, up, up], [fa, fc, fb]);
+  };
+  tri(inner[0] as V3, inner[1] as V3, inner[2] as V3, SHADOW_CORE, SHADOW_CORE, SHADOW_CORE);
+  tri(inner[0] as V3, inner[2] as V3, inner[3] as V3, SHADOW_CORE, SHADOW_CORE, SHADOW_CORE);
+  for (let k = 0; k < 4; k++) {
+    const i0 = inner[k] as V3;
+    const i1 = inner[(k + 1) % 4] as V3;
+    const o0 = outer[k] as V3;
+    const o1 = outer[(k + 1) % 4] as V3;
+    tri(i0, o0, o1, SHADOW_CORE, SHADOW_EDGE, SHADOW_EDGE);
+    tri(i0, o1, i1, SHADOW_CORE, SHADOW_EDGE, SHADOW_CORE);
+  }
 }
 
 /** The cross-section part-way between two stations. */
@@ -521,14 +702,13 @@ function addDoorGaps(skin: Skin, shape: CarShape, half: number): void {
   }
 }
 
-/** One wheel: tyre, alloy rim with five spokes, and the shadowed arch above it. */
+/** One wheel: tyre and alloy rim with five spokes, standing on the road. */
 function addWheel(
   skin: Skin,
   side: number,
   z: number,
   r: number,
   half: number,
-  floor: number,
   sides: number,
 ): void {
   const outer = side * (half + WHEEL_OUT);
@@ -576,7 +756,23 @@ function addWheel(
       SPOKE_GAP,
     );
   }
-  // The arch: a dark half-disc on the body side, a little bigger than the tyre.
+}
+
+/** The wheel arch: a dark half-disc on the body side, a little bigger than the tyre. */
+function addArch(
+  skin: Skin,
+  side: number,
+  z: number,
+  r: number,
+  half: number,
+  floor: number,
+): void {
+  const out: V3 = [side, 0, 0];
+  const point = (x: number, radius: number, angle: number): V3 => [
+    x,
+    r + Math.sin(angle) * radius,
+    z + Math.cos(angle) * radius,
+  ];
   const archX = side * (half + WHEEL_OUT - 0.012);
   const archR = r + 0.045;
   const rim: V3[] = [[archX, floor, z + archR]];

@@ -12,7 +12,7 @@ import { createSession, type Session, type SessionState } from './session';
  */
 
 const TICK_MS = 1000;
-const APP_NAME = 'Road Trip';
+const APP_NAME = 'Study Drive';
 
 let instance: Session | null = null;
 
@@ -96,7 +96,7 @@ function startTicker(tick: () => void): void {
   }
 }
 
-/** "23:14 — Road Trip" while driving, so the time is visible from another tab. */
+/** "23:14 — Study Drive" while driving, so the time is visible from another tab. */
 function updateTitle(state: SessionState): void {
   let title = APP_NAME;
   if (state.screen === 'driving') {

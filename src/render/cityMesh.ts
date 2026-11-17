@@ -7,23 +7,26 @@ import {
   distance,
   fromHeading,
   offsetPolyline,
+  pointAlong,
   polylineLength,
   slicePolyline,
   type Polyline,
   type Rect,
   scale,
   sub,
+  type Vec2,
 } from '../sim/geometry';
 import { LOT_SPOT_DEPTH, LOT_SPOT_WIDTH } from '../sim/roads/parking';
 import { bridgeHeight } from '../sim/roads/bridges';
 import { halfWidth, LANE_WIDTH, SIDEWALK_WIDTH } from '../sim/roads/profiles';
 import type { RoadType } from '../sim/roads/types';
 import { BUILDING_STYLE, createBuildingMaterial } from './buildingMaterial';
+import { buildBillboards } from './billboards';
 import { buildCityProps } from './cityProps';
 import { buildLandmarks } from './landmarks';
 import { toWorld } from './coords';
 import { buildSceneryView } from './scenery';
-import { densify } from './scenery/solidBuilder';
+import { densify, SolidBuilder } from './scenery/solidBuilder';
 
 /**
  * Builds the 3D city from the simulation's layout. Everything is merged or instanced
@@ -81,7 +84,7 @@ const ZEBRA_GAP = 0.6;
 const ZEBRA_FROM_END = 1;
 const ZEBRA_LENGTH = 3;
 /** Bridge pillars every this many meters where the deck is high enough. */
-const PILLAR_SPACING = 18;
+const PILLAR_SPACING = 22;
 
 export interface CityMesh {
   group: THREE.Group;
@@ -132,8 +135,10 @@ export function buildCityMesh(city: City): CityMesh {
   const buildings = buildingMeshes(city);
   const props = buildCityProps(city);
   const landmarks = buildLandmarks(city.landmarks, BUILDING_BASE);
-  group.add(roads, markings, blockSlabs(city), bridgePillars(city), buildings.group, props.group);
+  group.add(roads, markings, blockSlabs(city), rampBridges(city), buildings.group, props.group);
   if (city.landmarks.length > 0) group.add(landmarks.group);
+  const billboards = buildBillboards(city.billboards);
+  group.add(billboards.group);
 
   return {
     group,
@@ -141,6 +146,7 @@ export function buildCityMesh(city: City): CityMesh {
       buildings.setNight(night);
       props.setNight(night);
       landmarks.setNight(night);
+      billboards.setNight(night);
       scenery?.setNight(night);
     },
     setSky(horizon, moon, moonDir) {
@@ -160,6 +166,7 @@ export function buildCityMesh(city: City): CityMesh {
       props.setWet(wet);
     },
     dispose() {
+      billboards.dispose();
       props.dispose();
       landmarks.dispose();
       scenery?.dispose();
@@ -285,11 +292,6 @@ function roadSurfaces(city: City): THREE.Mesh {
     const line = lift ? densify(edge.centerline) : edge.centerline;
     if (edge.type === 'ramp') {
       mesh.ribbon(line, -hw, hw, Y.road, ROAD_COLORS.ramp, lift);
-      // A darker side skirt so bridges read as solid decks.
-      if (lift) {
-        mesh.ribbon(line, -hw - 0.3, -hw, Y.road + 0.6, '#3d4048', lift);
-        mesh.ribbon(line, hw, hw + 0.3, Y.road + 0.6, '#3d4048', lift);
-      }
     } else {
       mesh.ribbon(line, 0, hw, Y.road, ROAD_COLORS[edge.type], lift);
     }
@@ -609,38 +611,79 @@ function gableGeometry(): THREE.BufferGeometry {
   return geometry;
 }
 
-/** Concrete pillars under the high parts of every bridge. */
-function bridgePillars(city: City): THREE.InstancedMesh {
-  const spots: Array<{ x: number; z: number; h: number }> = [];
-  for (const edge of city.graph.edges) {
-    // Ramp bridges only: a waterfront city's big bridges bring their own pillars.
+/** How a ramp bridge is built (m). */
+const RAMP_LEDGE = 0.45;
+const RAMP_DECK_DEPTH = 1.1;
+const RAMP_BARRIER = 0.9;
+const RAMP_CONCRETE = '#a9a7a0';
+const RAMP_UNDERSIDE = '#5b5e66';
+/** A pier must stand this far (m) from the edge of any other road, so no car hits it. */
+const PIER_ROAD_GAP = 1.5;
+
+/**
+ * The solid parts of every ramp bridge: a thick concrete deck with a ledge and crash
+ * barriers along both sides, and sturdy piers with a cap beam, standing only where
+ * they're clear of every road underneath (a span simply reaches over the highway).
+ * All in one mesh, one draw call.
+ */
+function rampBridges(city: City): THREE.Mesh {
+  const solid = new SolidBuilder();
+  const { edges } = city.graph;
+  for (const edge of edges) {
     if (!edge.elevated || edge.type !== 'ramp') continue;
+    const line = edge.centerline;
+    const top = (d: number): number => bridgeHeight(d, edge.length, edge.peak) + Y.road;
+    const half = halfWidth(edge.type);
+    const outer = half + RAMP_LEDGE;
+    for (const side of [-1, 1]) {
+      // The barrier's outer face carries straight on down as the deck's side.
+      solid.wall(
+        line,
+        side * outer,
+        (d) => top(d) - RAMP_DECK_DEPTH,
+        (d) => top(d) + RAMP_BARRIER,
+        RAMP_CONCRETE,
+      );
+      solid.wall(line, side * half, top, (d) => top(d) + RAMP_BARRIER, RAMP_CONCRETE);
+      solid.ribbon(line, side * half, side * outer, (d) => top(d) + RAMP_BARRIER, RAMP_CONCRETE);
+    }
+    solid.ribbon(line, -outer, outer, (d) => top(d) - RAMP_DECK_DEPTH, RAMP_UNDERSIDE);
+
+    const others = edges.filter((e) => e.id !== edge.id && e.twin !== edge.id);
     for (let d = PILLAR_SPACING; d < edge.length - PILLAR_SPACING / 2; d += PILLAR_SPACING) {
-      const h = bridgeHeight(d, edge.length, edge.peak);
-      if (h < 2.5) continue;
-      const p = slicePolyline(edge.centerline, d, d + 0.01)[0];
-      if (!p) continue;
-      const [x, , z] = toWorld(p);
-      spots.push({ x, z, h });
+      const under = top(d) - RAMP_DECK_DEPTH;
+      if (under < 1.2) continue;
+      const { pos, dir } = pointAlong(line, d);
+      // A pier is as wide as the deck; keep the whole of it clear of other roads.
+      const clear = others.every(
+        (o) => distanceToPolyline(pos, o.centerline) > halfWidth(o.type) + outer + PIER_ROAD_GAP,
+      );
+      if (!clear) continue;
+      const heading = Math.atan2(dir.y, dir.x);
+      solid.box(pos, 0, under, 1.4, outer * 1.2, heading, RAMP_CONCRETE);
+      // The cap beam the deck rests on.
+      solid.box(pos, under - 0.7, under, 2, outer * 2, heading, RAMP_CONCRETE);
     }
   }
-  const pillars = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1.1, 1, 1.1),
-    new THREE.MeshLambertMaterial({ color: '#a4a29c' }),
-    Math.max(1, spots.length),
-  );
-  pillars.count = spots.length;
-  const matrix = new THREE.Matrix4();
-  spots.forEach(({ x, z, h }, i) => {
-    matrix.compose(
-      new THREE.Vector3(x, h / 2, z),
-      new THREE.Quaternion(),
-      new THREE.Vector3(1, h, 1),
-    );
-    pillars.setMatrixAt(i, matrix);
-  });
-  pillars.castShadow = true;
-  return pillars;
+  const mesh = solid.build(new THREE.MeshLambertMaterial({ vertexColors: true }));
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** Shortest distance from p to a polyline. */
+function distanceToPolyline(p: Vec2, line: Polyline): number {
+  let best = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1] as Vec2;
+    const b = line[i] as Vec2;
+    const ab = sub(b, a);
+    const len2 = ab.x * ab.x + ab.y * ab.y;
+    const t =
+      len2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2)) : 0;
+    best = Math.min(best, distance(p, add(a, scale(ab, t))));
+  }
+  return best;
 }
 
 /** Matrix that turns a unit cube into a box over `r` from height y0 to y1. */

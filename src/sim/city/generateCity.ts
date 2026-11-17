@@ -5,6 +5,7 @@ import { buildParking } from '../roads/parking';
 import { addNodeMovements, makeMovement } from '../roads/turns';
 import type { ParkingLot, ParkingSpot, RoadGraph } from '../roads/types';
 import { createRng, type Seed } from '../rng';
+import { placeBillboards, type Billboard } from './billboards';
 import { placeLandmark, type Landmark } from './landmarks';
 import { layoutFromPlan, paintOf, planConfig, type CityPlan } from './plan';
 import { DEFAULT_CITY_CONFIG, type CityConfig } from './config';
@@ -40,6 +41,8 @@ export interface City {
   landmarks: Landmark[];
   /** Water, bridges, forest, signs and neon: only in a ready-made waterfront city. */
   scenery: Scenery | null;
+  /** Lit adverts on rooftops and beside the highway. */
+  billboards: Billboard[];
 }
 
 /**
@@ -138,6 +141,11 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
       )
     : null;
 
+  const billboards = placeBillboards(
+    { graph, ring: highway.ring, blocks, buildings, terrain: scenery?.terrain ?? null },
+    rng.fork('billboards'),
+  );
+
   return {
     seed,
     config,
@@ -152,12 +160,14 @@ function buildCity(seed: Seed, config: CityConfig, layout: StreetLayout, blocks:
     props,
     landmarks,
     scenery,
+    billboards,
   };
 }
 
 /** Bounding box of the highway ring plus room for its lanes. */
 function boundsOf(ring: Polyline): Rect {
-  const pad = 15;
+  // Flyover ramps swing out up to about 20 m past the highway edge.
+  const pad = 30;
   return {
     minX: Math.min(...ring.map((p) => p.x)) - pad,
     maxX: Math.max(...ring.map((p) => p.x)) + pad,

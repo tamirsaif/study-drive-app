@@ -26,6 +26,8 @@ export interface VehiclePose {
  * long), so the window must be longer than one piece to round off every corner.
  */
 const HEADING_WINDOW = 6;
+/** The smallest window, at the very ends of the route (m). */
+const END_WINDOW = 0.25;
 /** Points sampled across that window; more points give a smoother average. */
 const HEADING_SAMPLES = 13;
 /** Curvature is the change of that smoothed heading over this distance on each side (m). */
@@ -83,11 +85,15 @@ export function poseAt(route: Route, s: number, speed: number): VehiclePose {
 function smoothHeading(route: Route, s: number): number {
   const length = route.length;
   const point = (d: number): Vec2 => route.sample(Math.min(length, Math.max(0, d))).pos;
+  // Near either end of the route (pulling out of or into a parking spot) the window
+  // shrinks, so it never reaches back into the curve: parked, the car lines up
+  // exactly with the straight last piece of road, square to its spot.
+  const window = Math.max(END_WINDOW, Math.min(HEADING_WINDOW, s, length - s));
   const half = (HEADING_SAMPLES - 1) / 2;
-  const step = HEADING_WINDOW / half;
+  const step = window / half;
   let x = 0;
   let y = 0;
-  let prev = point(s - HEADING_WINDOW - step / 2);
+  let prev = point(s - window - step / 2);
   for (let k = 0; k < HEADING_SAMPLES; k++) {
     const next = point(s + (k - half) * step + step / 2);
     const weight = 1 - Math.abs(k - half) / (half + 1);
@@ -107,6 +113,11 @@ function smoothHeading(route: Route, s: number): number {
  * Positive turns the wheel left (counter-clockwise as the driver sees it).
  */
 export function steeringWheelAngle(curvature: number): number {
-  const angle = Math.atan(WHEELBASE * curvature) * STEERING_RATIO;
+  const angle = roadWheelAngle(curvature) * STEERING_RATIO;
   return Math.max(-MAX_WHEEL_ANGLE, Math.min(MAX_WHEEL_ANGLE, angle));
+}
+
+/** The front road wheels' angle for a road curvature (bicycle model), positive to the left. */
+export function roadWheelAngle(curvature: number): number {
+  return Math.atan(WHEELBASE * curvature);
 }

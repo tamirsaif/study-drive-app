@@ -28,7 +28,16 @@ const WHEEL_TURN_SECONDS = 240;
 const BREATH_SECONDS = 7;
 const BREATH_DEPTH = 0.2;
 
-type Part = 'concrete' | 'dark' | 'field' | 'water' | 'neonPink' | 'neonCyan' | 'tower';
+type Part =
+  | 'concrete'
+  | 'dark'
+  | 'field'
+  | 'water'
+  | 'neonPink'
+  | 'neonCyan'
+  | 'tower'
+  | 'decal'
+  | 'floodlight';
 
 export function buildLandmarks(
   landmarks: readonly Landmark[],
@@ -38,6 +47,7 @@ export function buildLandmarks(
   group.name = 'landmarks';
   const tower = createBuildingMaterial(groundHeight, BUILDING_STYLE.downtown);
   tower.material.color.set('#8a97b0');
+  const decals = stadiumDecals();
   const neon = (color: string) =>
     new THREE.MeshLambertMaterial({ color: '#202028', emissive: color, emissiveIntensity: 0 });
   const materials: Record<Part, THREE.Material> = {
@@ -50,6 +60,19 @@ export function buildLandmarks(
     neonPink: neon('#ff4fc8'),
     neonCyan: neon('#47e0ff'),
     tower: tower.material,
+    // The stadium's name, team signs and banners, all in one picture.
+    decal: new THREE.MeshLambertMaterial({
+      map: decals,
+      emissiveMap: decals,
+      emissive: '#ffffff',
+      emissiveIntensity: 0,
+    }),
+    // Floodlight heads: steady and bright at night, never flickering.
+    floodlight: new THREE.MeshLambertMaterial({
+      color: '#d8d8d0',
+      emissive: '#fff4dc',
+      emissiveIntensity: 0,
+    }),
   };
   const neonMaterials = [materials.neonPink, materials.neonCyan] as THREE.MeshLambertMaterial[];
 
@@ -115,6 +138,8 @@ export function buildLandmarks(
       night = value;
       tower.setNight(value);
       water?.setNight(value);
+      (materials.decal as THREE.MeshLambertMaterial).emissiveIntensity = 0.55 * value;
+      (materials.floodlight as THREE.MeshLambertMaterial).emissiveIntensity = 1.4 * value;
     },
     update(time) {
       water?.update(time);
@@ -129,6 +154,7 @@ export function buildLandmarks(
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
       for (const m of Object.values(materials)) m.dispose();
+      decals.dispose();
       water?.dispose();
     },
   };
@@ -188,19 +214,205 @@ function landmarkTower(l: Landmark, put: Put): void {
   put('dark', spire);
 }
 
-/** An oval stadium: stepped outer wall, a pitch inside, and a neon rim on top. */
+/**
+ * An oval stadium: a stepped outer wall with ribs, four entrance gates, the stadium's
+ * name and its (made-up) home team over the main gates, team banners round the
+ * upper wall, floodlight towers, a pitch inside, and neon rims on top.
+ */
 function stadium(l: Landmark, put: Put): void {
   const rx = l.size.x / 2;
   const rz = l.size.y / 2;
+  const h = l.height;
   // Outer wall in two steps, so it doesn't read as a single drum.
-  put('concrete', ellipse(rx, rz, l.height * 0.6, 0, true));
-  put('concrete', ellipse(rx * 0.96, rz * 0.94, l.height * 0.4, l.height * 0.6, true));
+  put('concrete', ellipse(rx, rz, h * 0.6, 0, true));
+  put('concrete', ellipse(rx * 0.96, rz * 0.94, h * 0.4, h * 0.6, true));
   // Seating: a sloped bowl from the edge of the pitch up to the rim.
-  const bowl = new THREE.CylinderGeometry(1, 0.68, l.height * 0.9, 48, 1, true);
-  put('dark', bowl.scale(rx * 0.95, 1, rz * 0.93).translate(0, l.height * 0.55, 0));
+  const bowl = new THREE.CylinderGeometry(1, 0.68, h * 0.9, 48, 1, true);
+  put('dark', bowl.scale(rx * 0.95, 1, rz * 0.93).translate(0, h * 0.55, 0));
   put('field', ellipse(rx * 0.62, rz * 0.5, 0.2, 0.1));
-  put('neonCyan', ring(rx * 0.96, rz * 0.94, 0.25, l.height));
-  put('neonPink', ring(rx, rz, 0.2, l.height * 0.6));
+  put('neonCyan', ring(rx * 0.96, rz * 0.94, 0.25, h));
+  put('neonPink', ring(rx, rz, 0.2, h * 0.6));
+
+  // Ribs up the lower wall, so it reads as a built facade rather than a smooth drum.
+  const RIBS = 44;
+  for (let k = 0; k < RIBS; k++) {
+    const a = (k / RIBS) * Math.PI * 2;
+    put('dark', onWall(rx + 0.25, rz + 0.25, a, box(0.7, h * 0.6, 0.5)));
+  }
+  // Gates at both ends of both axes; the long sides' gates are the main ones.
+  for (const a of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
+    const main = Math.abs(Math.sin(a)) > 0.5;
+    const w = main ? 18 : 10;
+    put('dark', onWall(rx + 0.6, rz + 0.6, a, box(w, 6, 2.4)));
+    // A canopy over the doors.
+    put('concrete', onWall(rx + 2.2, rz + 2.2, a, box(w + 4, 0.5, 4, 0, 6.2)));
+    if (main) {
+      // The team over the doors, the stadium's name big on the upper wall.
+      put('decal', onWall(rx + 0.65, rz + 0.65, a, decal(w + 2, (w + 2) / 4, 'team', 7.2)));
+      const nameWidth = w + 12;
+      put(
+        'decal',
+        onWall(
+          rx * 0.96 + 0.35,
+          rz * 0.94 + 0.35,
+          a,
+          decal(nameWidth, nameWidth / 4, 'name', h * 0.6 + 1.2),
+        ),
+      );
+    }
+  }
+  // Banners hanging on the upper wall, between the gates, in alternating colours.
+  const BANNERS = 20;
+  for (let k = 0; k < BANNERS; k++) {
+    const a = ((k + 0.5) / BANNERS) * Math.PI * 2;
+    // Leave the main gates' signs clear.
+    if (Math.abs(Math.cos(a)) < 0.25) continue;
+    const kind = (['bannerA', 'bannerB', 'bannerC'] as const)[k % 3] ?? 'bannerA';
+    put('decal', onWall(rx * 0.96 + 0.3, rz * 0.94 + 0.3, a, decal(4.2, 8.4, kind, h * 0.6 + 0.6)));
+  }
+  // Four floodlight towers, leaning in over the stands from just outside the corners.
+  for (const a of [0.6, Math.PI - 0.6, Math.PI + 0.6, -0.6]) {
+    const x = Math.cos(a) * (rx + 4);
+    const z = Math.sin(a) * (rz + 4);
+    const tall = h + 22;
+    put('concrete', new THREE.CylinderGeometry(0.5, 0.9, tall, 8).translate(x, tall / 2, z));
+    const head = box(8, 4, 1, 0, -2).translate(0, 0, 0.6);
+    head.rotateX(-0.35);
+    head.rotateY(Math.atan2(-x, -z));
+    put('floodlight', head.translate(x, tall + 2, z));
+  }
+}
+
+/** Moves a shape built at the origin (facing +z) onto the oval wall at angle a. */
+function onWall(rx: number, rz: number, a: number, g: THREE.BufferGeometry): THREE.BufferGeometry {
+  // The outward direction is the oval's normal, not the line from the centre.
+  const nx = Math.cos(a) / rx;
+  const nz = Math.sin(a) / rz;
+  g.rotateY(Math.atan2(nx, nz));
+  return g.translate(Math.cos(a) * rx, 0, Math.sin(a) * rz);
+}
+
+type DecalKind = 'name' | 'team' | 'bannerA' | 'bannerB' | 'bannerC';
+
+/** Where each picture sits in the decal texture: left, top, width, height (pixels). */
+const DECAL_CELLS: Record<DecalKind, [number, number, number, number]> = {
+  name: [0, 0, 1024, 256],
+  team: [0, 256, 1024, 256],
+  bannerA: [0, 512, 256, 512],
+  bannerB: [256, 512, 256, 512],
+  bannerC: [512, 512, 256, 512],
+};
+
+/** A flat picture facing +z, `w` by `hgt`, its bottom edge at height y. */
+function decal(w: number, hgt: number, kind: DecalKind, y: number): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(w, hgt).translate(0, y + hgt / 2, 0);
+  const [cx, cy, cw, ch] = DECAL_CELLS[kind];
+  const uv = g.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < uv.count; i++) {
+    // Plane UVs run 0–1; squeeze them into this picture's cell (canvas y runs down).
+    uv.setXY(i, (cx + uv.getX(i) * cw) / 1024, 1 - (cy + (1 - uv.getY(i)) * ch) / 1024);
+  }
+  return g;
+}
+
+/** The stadium's name, the home team's sign and its banners, drawn once. */
+function stadiumDecals(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D canvas is not available');
+  const font = (weight: number, size: number): string =>
+    `${weight} ${size}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const NAVY = '#0b2a5b';
+  const GOLD = '#ffc93c';
+  const SEA = '#2fb4e8';
+
+  // Name: big white letters on a dark band.
+  ctx.fillStyle = '#1b1e25';
+  ctx.fillRect(0, 0, 1024, 256);
+  ctx.fillStyle = '#f4f4f0';
+  ctx.font = font(900, 150);
+  ctx.fillText('BAY STADIUM', 512, 132, 980);
+
+  // Team sign: the logo and "HOME OF THE MARINERS".
+  ctx.fillStyle = NAVY;
+  ctx.fillRect(0, 256, 1024, 256);
+  waveLogo(ctx, 128, 384, 90, SEA, GOLD);
+  ctx.fillStyle = GOLD;
+  ctx.font = font(700, 46);
+  ctx.fillText('HOME OF THE', 600, 330, 760);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = font(900, 110);
+  ctx.fillText('MARINERS', 600, 420, 760);
+
+  // Banners: navy with the logo, gold with "GO!", sea blue with the number 1.
+  const banner = (x: number, bg: string, draw: () => void): void => {
+    ctx.fillStyle = bg;
+    ctx.fillRect(x, 512, 256, 512);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(x + 14, 530, 228, 8);
+    ctx.fillRect(x + 14, 998, 228, 8);
+    draw();
+  };
+  banner(0, NAVY, () => {
+    waveLogo(ctx, 128, 700, 80, SEA, GOLD);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = font(800, 40);
+    ctx.fillText('MARINERS', 128, 880, 220);
+  });
+  banner(256, GOLD, () => {
+    ctx.fillStyle = NAVY;
+    ctx.font = font(900, 130);
+    ctx.fillText('GO!', 384, 700, 220);
+    ctx.font = font(800, 40);
+    ctx.fillText('MARINERS', 384, 880, 220);
+  });
+  banner(512, SEA, () => {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = font(900, 260);
+    ctx.fillText('1', 640, 720, 220);
+    ctx.font = font(700, 34);
+    ctx.fillText('BAY CITY FC', 640, 900, 220);
+  });
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+/** The made-up team's badge: a circle with three waves. */
+function waveLogo(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  sea: string,
+  gold: string,
+): void {
+  ctx.fillStyle = gold;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = sea;
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.84, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = r * 0.1;
+  for (let k = -1; k <= 1; k++) {
+    ctx.beginPath();
+    for (let t = -0.7; t <= 0.7; t += 0.05) {
+      const px = x + t * r;
+      const py = y + k * r * 0.3 + Math.sin(t * 7) * r * 0.08;
+      if (t === -0.7) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
 }
 
 /** A Ferris wheel on two A-frame legs. The rim and cabins turn; the legs don't. */
