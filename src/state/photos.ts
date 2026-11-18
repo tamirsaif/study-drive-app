@@ -17,10 +17,13 @@ export interface PhotoState {
   gallery: Photo[];
   /** One view at each time of day, for the time-of-day choices. */
   timeOfDay: Partial<Record<TimeOfDay, string>>;
+  /** The beach at sunset, for Bayside's city card (none if the city has no beach). */
+  beach: string | null;
 }
 
 export const photoStore = createStore<PhotoState>()(() => ({
   ready: false,
   gallery: [],
   timeOfDay: {},
+  beach: null,
 }));

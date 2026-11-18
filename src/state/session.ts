@@ -7,13 +7,11 @@ import type { CityLook } from './cities';
 import {
   clampMinutes,
   loadSave,
-  withTrip,
   writeSave,
   type KeyValueStorage,
   type SaveData,
   type Settings,
   type TimeOfDay,
-  type TripRecord,
   type Weather,
 } from './persistence';
 
@@ -46,7 +44,6 @@ export interface TripSummary {
 export interface SessionState {
   screen: Screen;
   settings: Settings;
-  history: TripRecord[];
   paused: boolean;
   /** Seconds left on the trip timer, or on the break. */
   timeLeft: number;
@@ -111,7 +108,10 @@ export interface Session {
 
 export function createSession(deps: SessionDeps): Session {
   const speedUp = deps.speedUp ?? 1;
-  let save: SaveData = loadSave(deps.storage);
+  // No study history is kept: each drive starts fresh. Clear anything saved by older
+  // versions (settings stay).
+  let save: SaveData = { ...loadSave(deps.storage), history: [] };
+  writeSave(deps.storage, save);
   let trip: Trip | null = null;
   let clock = new TripClock();
   let tripStartedAt = 0;
@@ -124,7 +124,6 @@ export function createSession(deps: SessionDeps): Session {
   const store = createStore<SessionState>()(() => ({
     screen: 'setup',
     settings: inEffect(save.settings),
-    history: save.history,
     paused: false,
     timeLeft: 0,
     summary: null,
@@ -135,25 +134,17 @@ export function createSession(deps: SessionDeps): Session {
   const persist = (next: SaveData): void => {
     save = next;
     writeSave(deps.storage, save);
-    store.setState({ settings: inEffect(save.settings), history: save.history });
+    store.setState({ settings: inEffect(save.settings) });
   };
 
-  /** Ends the current trip, saves it to history and shows the summary. */
+  /** Ends the current trip and shows its summary. Nothing about it is saved. */
   const finish = (completed: boolean): void => {
     if (!trip) return;
     const t = tripTime();
     trip.advanceTo(t);
     const studied = completed ? trip.duration : Math.min(t, trip.duration);
-    const record: TripRecord = {
-      id: `${tripStartedAt}`,
-      startedAt: tripStartedAt,
-      plannedMinutes: trip.duration / 60,
-      studiedSeconds: Math.round(studied),
-      distanceKm: Math.round(trip.distance) / 1000,
-      completed,
-    };
     const summary: TripSummary = {
-      plannedMinutes: record.plannedMinutes,
+      plannedMinutes: trip.duration / 60,
       studiedSeconds: studied,
       distanceMeters: trip.distance,
       completed,
@@ -162,7 +153,6 @@ export function createSession(deps: SessionDeps): Session {
       path: drivenPath(trip),
     };
     trip = null;
-    persist(withTrip(save, record));
     store.setState({ screen: 'complete', paused: false, timeLeft: 0, summary });
   };
 

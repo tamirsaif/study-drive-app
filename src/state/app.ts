@@ -14,6 +14,9 @@ import { createSession, type Session, type SessionState } from './session';
 const TICK_MS = 1000;
 const APP_NAME = 'Study Drive';
 
+/** The cities you can drive today. The random city and your own are coming later. */
+export const OPEN_CITIES: readonly CityChoice[] = ['bayside'];
+
 let instance: Session | null = null;
 
 /** Which city this page is driving, and whether a city from the map editor can be driven. */
@@ -49,8 +52,8 @@ function pickCity(params: URLSearchParams): { city: City; style: CityStyle } {
   const plan = loadPlan(storage);
   const mine = plan ? checkPlan(plan).city : null;
   const saved = loadCityChoice(storage);
-  // "Mine" falls back to random while the saved map still has problems.
-  const choice = saved === 'mine' && !mine ? 'random' : saved;
+  // For now only Bayside is open; the others show "Coming soon" on the setup screen.
+  const choice: CityChoice = OPEN_CITIES.includes(saved) ? saved : 'bayside';
   cityInfo = { choice, myCityName: plan?.name ?? null, myCityReady: mine !== null };
   if (choice === 'bayside') return { city: baysideCity(), style: BAYSIDE_STYLE };
   if (choice === 'mine' && mine) return { city: mine, style: CLASSIC_STYLE };

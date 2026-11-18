@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadSave } from '../../src/state/persistence';
+import { loadSave, SAVE_VERSION, STORAGE_KEY } from '../../src/state/persistence';
 import { BREAK_SECONDS, createSession } from '../../src/state/session';
 import { cityFor } from '../sim/cities';
 import { FakeClock, MemoryStorage } from './fakes';
@@ -26,7 +26,26 @@ function run(clock: FakeClock, session: ReturnType<typeof setup>['session'], sec
 }
 
 describe('session', () => {
-  it('goes from setup to driving to trip complete, and saves the trip', () => {
+  it('clears trip history saved by older versions, but keeps the settings', () => {
+    const storage = new MemoryStorage();
+    const trip = {
+      id: '1',
+      startedAt: 1,
+      plannedMinutes: 25,
+      studiedSeconds: 1500,
+      distanceKm: 9,
+      completed: true,
+    };
+    storage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ version: SAVE_VERSION, settings: { minutes: 50 }, history: [trip] }),
+    );
+    const session = createSession({ city: cityFor(1), storage, now: () => 0, wallClock: () => 0 });
+    expect(session.store.getState().settings.minutes).toBe(50);
+    expect(loadSave(storage).history).toHaveLength(0);
+  });
+
+  it('goes from setup to driving to trip complete, and keeps no history', () => {
     const { clock, storage, session } = setup(5);
     expect(session.store.getState().screen).toBe('setup');
     session.startTrip();
@@ -41,21 +60,19 @@ describe('session', () => {
     expect(state.summary?.studiedSeconds).toBe(300);
     expect(Math.abs(state.summary?.arrivalError ?? 99)).toBeLessThanOrEqual(2);
     expect(state.summary?.path.length).toBeGreaterThan(10);
-    const saved = loadSave(storage).history;
-    expect(saved).toHaveLength(1);
-    expect(saved[0]).toMatchObject({ plannedMinutes: 5, studiedSeconds: 300, completed: true });
+    // Each drive starts fresh: nothing about the trip is saved.
+    expect(loadSave(storage).history).toHaveLength(0);
   });
 
-  it('finishes and saves a trip that ends while the tab is hidden', () => {
+  it('finishes a trip that ends while the tab is hidden', () => {
     // A hidden tab draws no frames: only the background tick runs, and it may be slow.
-    const { clock, storage, session } = setup(5);
+    const { clock, session } = setup(5);
     session.startTrip();
     session.tick();
     clock.advance(6 * 60); // the whole trip passes with no updates at all
     session.tick();
     expect(session.store.getState().screen).toBe('complete');
     expect(session.store.getState().summary?.completed).toBe(true);
-    expect(loadSave(storage).history).toHaveLength(1);
   });
 
   it('does not count paused time, and the car waits while paused', () => {
@@ -74,8 +91,8 @@ describe('session', () => {
     expect(session.store.getState().summary?.studiedSeconds).toBe(300);
   });
 
-  it('saves a partial trip when ended early', () => {
-    const { clock, storage, session } = setup(25);
+  it('ends a trip early with a partial summary', () => {
+    const { clock, session } = setup(25);
     session.startTrip();
     run(clock, session, 90);
     session.endTrip();
@@ -83,7 +100,6 @@ describe('session', () => {
     expect(state.screen).toBe('complete');
     expect(state.summary?.completed).toBe(false);
     expect(state.summary?.studiedSeconds).toBeCloseTo(90, 5);
-    expect(loadSave(storage).history[0]).toMatchObject({ completed: false, studiedSeconds: 90 });
   });
 
   it('runs a five-minute break, then returns to setup', () => {

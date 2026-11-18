@@ -10,7 +10,7 @@ import type { TimeOfDay, Weather } from '../state/persistence';
 
 export interface PhotoSpot {
   /** What the picture shows. */
-  subject: 'bridge' | 'landmark' | 'downtown' | 'billboard' | 'street';
+  subject: 'bridge' | 'landmark' | 'downtown' | 'billboard' | 'street' | 'beach';
   /** Camera position on the map, and its height (m). */
   eye: Vec2;
   eyeHeight: number;
@@ -124,6 +124,26 @@ export function photoSpots(city: City): PhotoSpot[] {
     const [timeOfDay, weather] = MOODS[i % MOODS.length] ?? ['night', 'clear'];
     return { ...spot, timeOfDay, weather };
   });
+}
+
+/**
+ * The beach at sunset, for Bayside's city card: from the west end of the sand, a little
+ * above it, looking along the shore with the sea on the left and the promenade, the
+ * Ferris wheel and the skyline on the right. Null for a city with no beach.
+ */
+export function beachSpot(city: City): PhotoSpot | null {
+  const terrain = city.scenery?.terrain;
+  if (!terrain) return null;
+  const { beachTopY, beachMinX, beachDepth } = terrain;
+  return {
+    subject: 'beach',
+    eye: { x: beachMinX + 30, y: beachTopY + beachDepth * 0.45 },
+    eyeHeight: 7,
+    target: { x: beachMinX + 330, y: beachTopY - 30 },
+    targetHeight: 10,
+    timeOfDay: 'sunset',
+    weather: 'clear',
+  };
 }
 
 /** The view used for the time-of-day pictures: the skyline, or else the first spot. */

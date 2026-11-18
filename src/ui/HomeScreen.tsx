@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { useStore } from 'zustand';
 import { formatDuration } from '../lib/format';
 import type { RoutePreference } from '../sim/routing/randomWalk';
-import { chooseCity, currentCity } from '../state/app';
+import { chooseCity, currentCity, OPEN_CITIES } from '../state/app';
 import type { CityChoice } from '../state/cityPlanStorage';
 import {
   MAX_MINUTES,
@@ -16,8 +16,6 @@ import {
 } from '../state/persistence';
 import { photoStore } from '../state/photos';
 import type { Session } from '../state/session';
-import { todayAndWeek } from '../state/totals';
-import { cityThumbnails, type Thumbnails } from './cityThumbnails';
 
 /**
  * The home screen: "Study Drive" over a collage of pictures from round the city, and
@@ -66,7 +64,7 @@ export function HomeScreen({ session }: { session: Session }) {
     <div className="home">
       <Collage dim={stage === 'setup'} />
       {stage === 'landing' ? (
-        <Landing session={session} onBegin={() => setStage('setup')} />
+        <Landing onBegin={() => setStage('setup')} />
       ) : (
         <Setup session={session} onHome={() => setStage('landing')} />
       )}
@@ -105,10 +103,7 @@ function Collage({ dim }: { dim: boolean }) {
   );
 }
 
-function Landing({ session, onBegin }: { session: Session; onBegin: () => void }) {
-  const history = useStore(session.store, (s) => s.history);
-  const [openedAt] = useState(() => Date.now());
-  const { today, week } = todayAndWeek(history, openedAt);
+function Landing({ onBegin }: { onBegin: () => void }) {
   return (
     <main className="landing">
       <p className="landing-kicker">A calm drive for focused study</p>
@@ -119,11 +114,6 @@ function Landing({ session, onBegin }: { session: Session; onBegin: () => void }
       <button type="button" className="begin" onClick={onBegin} autoFocus>
         Begin now
       </button>
-      {week.trips > 0 && (
-        <p className="landing-stats">
-          Today {formatDuration(today.seconds)} · This week {formatDuration(week.seconds)}
-        </p>
-      )}
       {import.meta.env.DEV && (
         // Dev tool: fly round the whole city without starting a drive.
         <a className="landing-explore" href="?explore">
@@ -178,7 +168,7 @@ function Setup({ session, onHome }: { session: Session; onHome: () => void }) {
 
       <section className="step" id="city">
         <h2 className="step-title">Where do you want to drive?</h2>
-        <CityPicker session={session} />
+        <CityPicker />
       </section>
 
       <section className="step" id="time">
@@ -342,12 +332,13 @@ function presetLabel(minutes: number): string {
   return m === 0 ? `${h} h` : `${h} h ${m} min`;
 }
 
-/** The three cities, each with a little map of it, plus the map editor. */
-function CityPicker({ session }: { session: Session }) {
+/**
+ * The cities. Only Bayside is open for now, shown with a picture of its beach; the
+ * others (and the map editor) show a "Coming soon" card.
+ */
+function CityPicker() {
   const info = currentCity();
-  const [thumbs, setThumbs] = useState<Thumbnails>({});
-  useEffect(() => cityThumbnails(session.city, info.choice, setThumbs), [session, info.choice]);
-  const editorUrl = `${window.location.pathname}?editor`;
+  const beach = useStore(photoStore, (s) => s.beach);
 
   const pick = (choice: CityChoice): void => {
     if (choice === info.choice) return;
@@ -363,36 +354,36 @@ function CityPicker({ session }: { session: Session }) {
 
   return (
     <div className="card-grid cities">
-      {CITY_CARDS.map(({ choice, title, text }) => {
-        const disabled = choice === 'mine' && !info.myCityReady;
-        const name = choice === 'mine' ? (info.myCityName ?? title) : title;
-        return (
+      {CITY_CARDS.map(({ choice, title, text }) =>
+        OPEN_CITIES.includes(choice) ? (
           <PictureCard
             key={choice}
             selected={info.choice === choice}
-            disabled={disabled}
-            image={thumbs[choice]}
-            title={name}
-            text={
-              disabled
-                ? info.myCityName
-                  ? 'Fix the problems in the map editor first'
-                  : 'Design one in the map editor'
-                : text
-            }
+            image={choice === 'bayside' ? (beach ?? undefined) : undefined}
+            title={title}
+            text={text}
             onClick={() => pick(choice)}
           />
-        );
-      })}
-      <a className="picture-card editor-card" href={editorUrl}>
-        <span className="editor-plus" aria-hidden="true">
-          ✎
-        </span>
-        <span className="card-text">
-          <strong>{info.myCityName ? 'Edit my map' : 'Design a city'}</strong>
-          <span>Lay out your own streets and landmarks</span>
-        </span>
-      </a>
+        ) : (
+          <SoonCity key={choice} title={title} text={text} />
+        ),
+      )}
+      <SoonCity title="Design a city" text="Lay out your own streets and landmarks" />
+    </div>
+  );
+}
+
+/** A city that isn't open yet: a faint street grid with "Coming soon" over it. */
+function SoonCity({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="picture-card soon-city" aria-disabled="true">
+      <span className="card-picture soon-picture">
+        <span className="soon-badge">Coming soon</span>
+      </span>
+      <span className="card-text">
+        <strong>{title}</strong>
+        <span>{text}</span>
+      </span>
     </div>
   );
 }

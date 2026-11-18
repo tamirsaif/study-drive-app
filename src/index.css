@@ -226,10 +226,6 @@ section {
   font-weight: 600;
 }
 
-.stats.small .stat-value {
-  font-size: 15px;
-}
-
 .route-map {
   display: block;
   max-width: 100%;
@@ -707,7 +703,11 @@ section {
   margin: 0;
   font-size: clamp(54px, 11vw, 128px);
   font-weight: 800;
-  line-height: 0.95;
+  /* Room below the letters: the gradient is clipped to the text box, so with a tighter
+     line the tail of the "y" was cut off. The negative margin keeps the spacing. */
+  line-height: 1.15;
+  padding: 0 0.04em 0.08em;
+  margin-bottom: -0.08em;
   letter-spacing: -0.035em;
   background: linear-gradient(180deg, #ffffff 30%, #b9d4ff);
   -webkit-background-clip: text;
@@ -758,12 +758,6 @@ section {
 .dial svg:focus-visible {
   outline: 3px solid #a9cbff;
   outline-offset: 3px;
-}
-
-.landing-stats {
-  margin: 26px 0 0;
-  font-size: 14px;
-  color: #a9b4c7;
 }
 
 /* Setup: one long, calm scroll over the same pictures. */
@@ -1108,18 +1102,36 @@ section {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }
 
-.editor-card {
-  border-style: dashed;
+/* Cities that aren't open yet: a faint street grid under a "Coming soon" label. */
+.soon-city {
+  cursor: default;
 }
 
-.editor-plus {
+.soon-city .card-text {
+  opacity: 0.6;
+}
+
+.soon-picture {
   display: grid;
-  width: 100%;
-  aspect-ratio: 16 / 10;
   place-items: center;
-  font-size: 40px;
-  color: #a9cbff;
-  background: rgba(255, 255, 255, 0.03);
+  background-color: #111723;
+  background-image:
+    linear-gradient(rgba(140, 170, 220, 0.09) 2px, transparent 2px),
+    linear-gradient(90deg, rgba(140, 170, 220, 0.09) 2px, transparent 2px);
+  background-size: 34px 26px;
+  background-position: -1px -1px;
+}
+
+.soon-badge {
+  padding: 8px 16px;
+  border: 1px solid var(--glass-line);
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.72);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #bcd3f5;
 }
 
 /* Route, traffic, weather and what's coming. */

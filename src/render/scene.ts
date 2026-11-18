@@ -23,7 +23,7 @@ import { buildCityMesh, type CityMesh } from './cityMesh';
 import { toWorld, yawFromHeading } from './coords';
 import { SKY_RADIUS, SkyDome, sunDirection, type LightingPreset } from './environment';
 import { GpsScreen } from './gpsScreen';
-import { photoSpots, timeOfDaySpot, type PhotoSpot } from './photoSpots';
+import { beachSpot, photoSpots, timeOfDaySpot, type PhotoSpot } from './photoSpots';
 import { Rain } from './rain';
 import { SHADOW_ONLY_LAYER, ShadowCasters } from './shadowCasters';
 import { PeopleView } from './people/peopleView';
@@ -327,12 +327,14 @@ export class SceneRenderer {
     }));
     const timeOfDay: Partial<Record<TimeOfDay, string>> = {};
     if (tod) for (const t of TIME_OF_DAY) timeOfDay[t] = this.photo(tod, t, 'clear');
+    const shore = beachSpot(this.session.city);
+    const beach = shore ? this.photo(shore, shore.timeOfDay, shore.weather) : null;
 
     // Back to the setup screen's own view.
     this.applyEnvironment(this.session.store.getState().settings);
     this.renderer.setSize(clientWidth, clientHeight, false);
     this.resize();
-    photoStore.setState({ ready: true, gallery, timeOfDay });
+    photoStore.setState({ ready: true, gallery, timeOfDay, beach });
   }
 
   /** One picture from `spot` at a time of day, as a JPEG data URL. */
