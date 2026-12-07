@@ -1,6 +1,9 @@
 import { lazy, Suspense } from 'react';
 import { useStore } from 'zustand';
+import { appAccount } from '../state/account/accountApp';
 import { appSession } from '../state/app';
+import { AccountLayer } from './account/AccountLayer';
+import { AccountMenu } from './account/AccountMenu';
 import { BreakScreen } from './BreakScreen';
 import { DebugMap } from './DebugMap';
 import { DriveOverlay } from './DriveOverlay';
@@ -44,6 +47,7 @@ function isDebugMapRequested(): boolean {
 /** Picks the screen from the session: setup → driving → trip complete (→ break). */
 function StudyApp() {
   const session = appSession();
+  const account = appAccount();
   const screen = useStore(session.store, (s) => s.screen);
   return (
     <>
@@ -53,8 +57,12 @@ function StudyApp() {
       )}
       {screen === 'setup' && <HomeScreen session={session} />}
       {screen === 'driving' && <DriveOverlay session={session} />}
-      {screen === 'complete' && <TripComplete session={session} />}
+      {screen === 'complete' && <TripComplete session={session} account={account} />}
       {screen === 'break' && <BreakScreen session={session} />}
+      {account && screen === 'setup' && <AccountMenu account={account} />}
+      {account && (screen === 'setup' || screen === 'complete') && (
+        <AccountLayer account={account} session={session} />
+      )}
     </>
   );
 }

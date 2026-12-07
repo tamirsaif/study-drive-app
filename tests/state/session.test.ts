@@ -64,6 +64,36 @@ describe('session', () => {
     expect(loadSave(storage).history).toHaveLength(0);
   });
 
+  it('hands a finished drive on to be saved, but not one under a minute', () => {
+    const clock = new FakeClock();
+    const finished: unknown[] = [];
+    const session = createSession({
+      city: cityFor(1),
+      storage: new MemoryStorage(),
+      now: () => clock.ms,
+      wallClock: () => 1_800_000_000_000 + clock.ms,
+      onTripFinished: (drive) => finished.push(drive),
+    });
+    session.updateSettings({ minutes: 5, weather: 'rain' });
+    session.startTrip();
+    run(clock, session, 30);
+    session.endTrip();
+    expect(finished).toHaveLength(0);
+
+    session.backToSetup();
+    session.startTrip();
+    run(clock, session, 302);
+    expect(finished).toEqual([
+      expect.objectContaining({
+        startedAt: 1_800_000_000_000 + 30_000,
+        plannedMinutes: 5,
+        studiedSeconds: 300,
+        completed: true,
+        weather: 'rain',
+      }),
+    ]);
+  });
+
   it('finishes a trip that ends while the tab is hidden', () => {
     // A hidden tab draws no frames: only the background tick runs, and it may be slow.
     const { clock, session } = setup(5);

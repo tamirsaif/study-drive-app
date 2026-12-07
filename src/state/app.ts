@@ -2,6 +2,7 @@ import { formatClock } from '../lib/format';
 import { generateCity, type City } from '../sim/city/generateCity';
 import { checkPlan } from '../sim/city/planCheck';
 import { baysideCity } from '../sim/city/presets/bayside';
+import { appAccount } from './account/accountApp';
 import { BAYSIDE_STYLE, CLASSIC_STYLE, type CityStyle } from './cities';
 import { loadCityChoice, loadPlan, saveCityChoice, type CityChoice } from './cityPlanStorage';
 import { createSession, type Session, type SessionState } from './session';
@@ -72,6 +73,7 @@ export function appSession(): Session {
     storage: window.localStorage,
     now: () => performance.now(),
     wallClock: () => Date.now(),
+    onTripFinished: (drive) => void appAccount()?.recordDrive({ ...drive, city: cityInfo.choice }),
     // ?speed=10 runs time faster, for checking long trips quickly.
     speedUp: Number.isFinite(speed) && speed > 0 && speed <= 600 ? speed : 1,
   });

@@ -3,6 +3,7 @@ import type { City } from '../sim/city/generateCity';
 import type { Vec2 } from '../sim/geometry';
 import { TripClock } from '../sim/trip/clock';
 import { Trip } from '../sim/trip/trip';
+import type { NewDrive } from './account/drives';
 import type { CityLook } from './cities';
 import {
   clampMinutes,
@@ -63,7 +64,15 @@ export interface SessionDeps {
   look?: CityLook;
   /** Settings the city fixes (Bayside is always night). They override what's saved. */
   fixedSettings?: Partial<Settings>;
+  /**
+   * Called when a drive of at least a minute ends, so the app can save it to your
+   * account. The city is added by the caller, which knows which one this page drives.
+   */
+  onTripFinished?(drive: Omit<NewDrive, 'city'>): void;
 }
+
+/** Drives ended before this many seconds of study aren't worth keeping. */
+export const MIN_SAVED_SECONDS = 60;
 
 export const BREAK_SECONDS = 5 * 60;
 
@@ -137,7 +146,7 @@ export function createSession(deps: SessionDeps): Session {
     store.setState({ settings: inEffect(save.settings) });
   };
 
-  /** Ends the current trip and shows its summary. Nothing about it is saved. */
+  /** Ends the current trip, shows its summary and hands it on to be saved. */
   const finish = (completed: boolean): void => {
     if (!trip) return;
     const t = tripTime();
@@ -154,6 +163,20 @@ export function createSession(deps: SessionDeps): Session {
     };
     trip = null;
     store.setState({ screen: 'complete', paused: false, timeLeft: 0, summary });
+    if (studied >= MIN_SAVED_SECONDS) {
+      const { traffic, weather, timeOfDay, preference } = inEffect(save.settings);
+      deps.onTripFinished?.({
+        startedAt: tripStartedAt,
+        plannedMinutes: summary.plannedMinutes,
+        studiedSeconds: studied,
+        distanceKm: summary.distanceMeters / 1000,
+        completed,
+        timeOfDay,
+        weather,
+        traffic,
+        route: preference,
+      });
+    }
   };
 
   const session: Session = {
