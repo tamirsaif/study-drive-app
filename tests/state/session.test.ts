@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadSave, SAVE_VERSION, STORAGE_KEY } from '../../src/state/persistence';
-import { BREAK_SECONDS, createSession } from '../../src/state/session';
+import { BREAK_SECONDS, createSession, type SessionDeps } from '../../src/state/session';
 import { cityFor } from '../sim/cities';
 import { FakeClock, MemoryStorage } from './fakes';
 
-function setup(minutes = 5) {
+function setup(minutes = 5, onTripFinished?: SessionDeps['onTripFinished']) {
   const clock = new FakeClock();
   const storage = new MemoryStorage();
   const session = createSession({
@@ -12,6 +12,7 @@ function setup(minutes = 5) {
     storage,
     now: () => clock.ms,
     wallClock: () => 1_800_000_000_000 + clock.ms,
+    onTripFinished,
   });
   session.updateSettings({ minutes });
   return { clock, storage, session };
@@ -119,6 +120,39 @@ describe('session', () => {
     expect(session.store.getState().screen).toBe('complete');
     // 60 + 241 driving seconds; the 120 paused seconds didn't count.
     expect(session.store.getState().summary?.studiedSeconds).toBe(300);
+  });
+
+  it('completes once when background ticks are delayed across a pause and resume', () => {
+    const onTripFinished = vi.fn();
+    const { clock, session } = setup(5, onTripFinished);
+    session.startTrip();
+    clock.advance(60);
+    session.pause();
+    clock.advance(600);
+    session.tick();
+    expect(session.store.getState()).toMatchObject({
+      screen: 'driving',
+      paused: true,
+      timeLeft: 240,
+    });
+    expect(onTripFinished).not.toHaveBeenCalled();
+
+    session.resume();
+    clock.advance(239);
+    session.tick();
+    expect(session.store.getState()).toMatchObject({ screen: 'driving', timeLeft: 1 });
+    clock.advance(8);
+    session.tick();
+    session.tick();
+
+    const { screen, summary } = session.store.getState();
+    expect(screen).toBe('complete');
+    expect(summary).toMatchObject({ completed: true, studiedSeconds: 300 });
+    expect(summary?.arrivalError).not.toBeNull();
+    expect(Math.abs(summary?.arrivalError ?? Infinity)).toBeLessThanOrEqual(2);
+    expect(onTripFinished).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ completed: true, studiedSeconds: 300 }),
+    );
   });
 
   it('ends a trip early with a partial summary', () => {

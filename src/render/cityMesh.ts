@@ -4,6 +4,7 @@ import type { LandmarkKind } from '../sim/city/landmarks';
 import type { City } from '../sim/city/generateCity';
 import {
   add,
+  at,
   distance,
   fromHeading,
   offsetPolyline,
@@ -34,6 +35,7 @@ import { buildBillboards } from './billboards';
 import { buildStands } from './stands';
 import { buildParkPaths } from './parkPaths';
 import { buildCityProps } from './cityProps';
+import { chunked } from './chunks';
 import { buildLandmarks } from './landmarks';
 import { toWorld } from './coords';
 import { buildSceneryView } from './scenery';
@@ -41,9 +43,8 @@ import { densify, SolidBuilder } from './scenery/solidBuilder';
 
 /**
  * Builds the 3D city from the simulation's layout. Everything is merged or instanced
- * so the whole city is a small number of draw calls: one mesh for all road surfaces,
- * one for all markings, and one instanced mesh per kind of object (sidewalks,
- * buildings, towers, roofs, trees, lights, parked cars, bridge pillars).
+ * so the whole city is a small number of draw calls. Road markings are batched by
+ * map chunk so off-screen paint can be culled.
  */
 
 const ROAD_COLORS: Record<RoadType, string> = {
@@ -138,7 +139,6 @@ export function buildCityMesh(city: City): CityMesh {
   roads.material = roadMaterial;
   const markings = laneMarkings(city);
   roads.receiveShadow = true;
-  markings.receiveShadow = true;
   const buildings = buildingMeshes(city);
   const props = buildCityProps(city);
   const landmarks = buildLandmarks(city.landmarks, BUILDING_BASE);
@@ -266,16 +266,15 @@ class FlatMesh {
     this.normals.push(...normal);
   }
 
-  build(): THREE.Mesh {
+  build(
+    material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+  ): THREE.Mesh {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(this.normals, 3));
     // Bridge decks are seen from below too, so draw both sides.
-    return new THREE.Mesh(
-      geometry,
-      new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
-    );
+    return new THREE.Mesh(geometry, material);
   }
 }
 
@@ -377,9 +376,31 @@ function liftOf(edge: City['graph']['edges'][number]): ((d: number) => number) |
  * Markings: dashed yellow centre lines on two-way streets, dashed white lines between
  * lanes, and zebra crossings where streets meet at an intersection.
  */
-function laneMarkings(city: City): THREE.Mesh {
-  const mesh = new FlatMesh();
-  const { edges } = city.graph;
+function laneMarkings(city: City): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'lane-markings';
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const addBatch = (paint: FlatMesh): void => {
+    const mesh = paint.build(material);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+
+  // Keep each edge's paint in one batch. Three.js derives the frustum bounds from
+  // the finished geometry, including long or elevated edges that extend past a cell.
+  for (const edges of chunked(city.graph.edges, (edge) => at(edge.centerline, 0))) {
+    const paint = new FlatMesh();
+    paintEdges(city, edges, paint);
+    addBatch(paint);
+  }
+  const other = new FlatMesh();
+  highwayLines(city, other);
+  bayLines(city, other);
+  addBatch(other);
+  return group;
+}
+
+function paintEdges(city: City, edges: City['graph']['edges'], mesh: FlatMesh): void {
   for (const edge of edges) {
     const lift = liftOf(edge);
     if (edge.twin !== null && edge.id < edge.twin) {
@@ -405,9 +426,6 @@ function laneMarkings(city: City): THREE.Mesh {
       mesh.ribbon(stop, inner, outer, Y.marking, '#eeeeea');
     }
   }
-  highwayLines(city, mesh);
-  bayLines(city, mesh);
-  return mesh.build();
 }
 
 /**
