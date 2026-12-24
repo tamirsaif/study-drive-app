@@ -392,11 +392,11 @@ export class SceneRenderer {
     const deep = (water?.material as THREE.ShaderMaterial | undefined)?.uniforms?.uDeep;
     const deepWas = deep ? (deep.value as THREE.Color).clone() : null;
     if (deep) (deep.value as THREE.Color).set(SATELLITE_SEA);
-    // The sun's shadow area is moved far off the map, so nothing is shadowed but the
-    // light still comes from the sun's direction.
-    const dir = sunDirection(this.preset);
-    this.sun.target.position.set(1e5, 0, 1e5);
-    this.sun.position.copy(this.sun.target.position).addScaledVector(dir, 400);
+    // The atlas uses flat daylight. Skip the shadow pass on every tile while keeping
+    // the same direction for surface lighting.
+    this.sun.castShadow = false;
+    this.sun.target.position.set(0, 0, 0);
+    this.sun.position.copy(sunDirection(this.preset)).multiplyScalar(400);
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(SATELLITE_TILE, SATELLITE_TILE, false);
 

@@ -1,4 +1,4 @@
-import { it } from 'vitest';
+import { expect, it } from 'vitest';
 import { ROUTE_PREFERENCES } from '../../src/sim/routing/randomWalk';
 import { runGrid, type GridRow } from '../sim/pacing/pacingGrid';
 
@@ -56,7 +56,7 @@ it('prints the pacing report', () => {
   table.push(summarise('ALL', all));
   const widths = header.map((_, c) => Math.max(...table.map((row) => (row[c] ?? '').length)));
   const lines = table.map((row) => row.map((cell, c) => cell.padStart(widths[c] ?? 0)).join('  '));
-  const failed = all.filter((r) => Math.abs(r.result.error) > 2).length;
+  const failed = all.filter((r) => !(Math.abs(r.result.error) <= 2)).length;
   console.log(
     [
       '',
@@ -71,4 +71,5 @@ it('prints the pacing report', () => {
       '',
     ].join('\n'),
   );
+  expect(failed, 'trips outside the ±2 s parking window').toBe(0);
 });

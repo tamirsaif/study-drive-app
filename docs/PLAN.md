@@ -425,6 +425,10 @@ Scenery is placed by the simulation (`src/sim/city/scenery/`, tested in `tests/s
 - **Dashboard.** The battery gauge reads 100% (500 km).
 - **Measured** (dev build, Apple M5, Bayside, night, heavy traffic, a whole 25-minute trip at 10× speed): at most 133 draw calls, 455k triangles on average, peak 482k. Before the paths and barrier were trimmed, another night drive peaked at 557k, so some routes may still go over the 500k budget. The known trim candidate stays the same: city-wide instanced props (about 110k triangles in that frame, shadow pass included).
 
+### Rendering audit
+
+The browser audit grouped lane markings into 600 m cells for frustum culling and removed the shadow pass from satellite-map capture. At the fixed Skyline Bridge viewpoint, submitted triangles fell from 344,916 to 316,092 and draw calls rose from 57 to 61. The [audit measurements](PERFORMANCE.md) include two downtown viewpoints, frame intervals, loading, and reproduction steps. The headless SwiftShader results describe software rendering on the cloud machine. The laptop GPU targets still need hardware measurements.
+
 ## Build phases
 
 Ten phases, each ending in something you can run and see. Each phase is one or a few Claude Code sessions plus your review.

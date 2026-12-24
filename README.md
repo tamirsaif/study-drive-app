@@ -1,35 +1,65 @@
-# Road Trip Study Simulator
+# Study Drive
 
-A browser study timer: you ride in the driver's seat of a self-driving car through a stylized 3D
-city, and the car parks exactly when the timer ends. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
+Study Drive is a browser-based study timer set in a 3D city. Choose a 5–180 minute session, then ride through Bayside while a self-driving car plans a route and aims to park when the timer ends. The trip ends with a route map, distance, and time studied.
+
+![Night view of Bayside with the Explorer controls visible](docs/screenshots/study-drive-explorer.jpg)
+
+![Completed study drive showing 25 minutes studied and the route taken](docs/screenshots/study-drive-trip-complete.jpg)
 
 ## Development
 
-```bash
-npm install
-npm run dev        # dev server with fps meter
-npm test           # Vitest
-npm run lint       # ESLint
-npm run typecheck  # TypeScript
-npm run build      # production build into dist/
+Use Node.js 22, as pinned in `.nvmrc`.
+
+```sh
+npm ci
+npm run dev
 ```
 
-## Accounts (Supabase)
+Open the app at localhost port 5173. Use `/?speed=100` for a quick end-to-end drive or `/?explore` for the free camera and draw-call and triangle readout.
 
-Accounts, sign-in and the dashboard use [Supabase](https://supabase.com). To turn them on:
+## How it works
 
-1. Create a free Supabase project.
-2. In its SQL Editor, run `supabase/schema.sql` (it creates the `drives` table and the
-   rules that keep each person's drives private).
-3. Copy `.env.example` to `.env.local` and fill in the project URL and the public
-   `anon` key from Project Settings → API. Never commit `.env.local` or use the
-   `service_role` key.
-4. Restart `npm run dev`. For deployment, set the same two variables on the host.
+| Layer                          | Responsibility                                                                                                                                                                   |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Simulation](src/sim)          | Pure TypeScript for the seeded city and road graph, route planning, traffic, parking clearance, and pacing. Its tests run in Node without a browser or Three.js.                 |
+| [Session and state](src/state) | A monotonic clock drives study time, excluding pauses. A Web Worker asks the session to catch up when animation frames are unavailable, while React reads state through Zustand. |
+| [Rendering](src/render)        | Three.js draws the city, driver's cockpit, GPS, traffic, and weather from simulation state. Static geometry uses merged or instanced batches.                                    |
+| [Interface](src/ui)            | React handles setup, drive controls, the trip summary, and optional account screens.                                                                                             |
 
-Without these settings, `npm run dev` uses demo accounts kept in this browser only, so
-the screens can be tried out; a production build without them hides the account button.
+The route planner extends trips with a seeded weighted walk, then commits to an A* route toward a parking spot. The speed controller adjusts to the remaining route and time. Simulation time advances in fixed steps so a late render frame can catch up without changing the result.
 
-## Deployment
+![Seeded road graph with lanes, nodes, highway interchanges, and parking](docs/screenshots/study-drive-road-graph.jpg)
 
-Static site on Vercel, deployed automatically from GitHub (Vite preset: build command `npm run build`,
-output directory `dist`).
+## Validation
+
+[GitHub Actions](.github/workflows/ci.yml) uses the lockfile and the Node version in `.nvmrc`. It runs these checks on pushes and pull requests:
+
+```sh
+npm run lint
+npm run format:check
+npm run typecheck
+npm test
+npm run build
+```
+
+### Timer accuracy
+
+`npm run pacing:report` replayed **1,200 trips** across four durations (5, 25, 60, and 180 minutes), three route preferences, and 100 seeds spread over 10 generated cities. All 1,200 parked within ±2 seconds. The worst absolute error was **0.40 s**, the 95th percentile was **0.20 s**, and the mean signed error was **+0.19 s** (late).
+
+The report measures simulated arrival time with seeded forced stops. The final minute is clear by design. The report does not measure browser scheduling or live traffic, which have separate checks. The session tests cover pause/resume, delayed updates without a renderer, and single delivery of a completed drive.
+
+### Rendering audit
+
+The renderer groups lane markings by map cell, so Three.js can skip off-screen paint. At the same bridge viewpoint, the total fell from **344,916 to 316,092 submitted triangles** (8.4% fewer), while draw calls rose from 57 to 61. The atlas renderer also skips shadow passes for its top-down tiles.
+
+Across three interleaved cold-load rounds on cloud Chromium, median atlas capture fell from **29.27 s to 25.35 s**. Median time to the first WebGL draw went from 7.27 s to 7.08 s.
+
+See the [benchmark results and reproduction steps](docs/PERFORMANCE.md) for draw calls, triangle counts, frame intervals, and loading measurements. The runs used Chromium with SwiftShader in the cloud. Hardware GPU performance still needs a separate measurement.
+
+## Accounts and deployment
+
+The app can run locally without credentials or an external database. In development, demo accounts stay in that browser. Production builds without Supabase settings hide account controls.
+
+To enable cloud accounts for a project you own, apply [the schema](supabase/schema.sql) in that project's SQL Editor, copy [.env.example](.env.example) to `.env.local`, and supply the project URL and public anon key. Set the same two variables in the deployment environment. Keep `.env.local` out of Git and use only the public anon key in the browser.
+
+Vite builds the static site into `dist/` for deployment on Vercel.
