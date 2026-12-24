@@ -21,6 +21,7 @@ export type SaveState = 'idle' | 'saving' | 'saved' | 'failed';
 
 export interface AccountState {
   status: AccountStatus;
+  recovery: 'none' | 'required' | 'complete';
   user: AccountUser | null;
   drives: DriveRecord[];
   drivesLoading: boolean;
@@ -44,6 +45,8 @@ export interface Account {
   signIn(email: string, password: string): Promise<boolean>;
   signOut(): Promise<void>;
   sendPasswordReset(email: string): Promise<boolean>;
+  updatePassword(password: string, confirmation: string): Promise<boolean>;
+  dismissRecovery(): void;
   /** Saves a finished drive if signed in; otherwise keeps it for after sign-in. */
   recordDrive(drive: NewDrive): Promise<void>;
   /** Tries saving the last drive again after a failure. */
@@ -55,6 +58,7 @@ export interface Account {
 export function createAccount(backend: AccountBackend): Account {
   const store = createStore<AccountState>()(() => ({
     status: 'loading',
+    recovery: 'none',
     user: null,
     drives: [],
     drivesLoading: false,
@@ -67,33 +71,43 @@ export function createAccount(backend: AccountBackend): Account {
   const get = store.getState;
   const set = store.setState;
 
+  // A failed save from one account must never be retried under another account.
+  let pendingOwner: string | null = null;
+  let userGeneration = 0;
   const isCurrent = (userId: string): boolean => get().user?.id === userId;
 
   const reloadDrives = async (): Promise<void> => {
     const user = get().user;
     if (!user) return;
+    const generation = userGeneration;
     set({ drivesLoading: true });
     try {
-      const drives = await backend.listDrives();
+      const drives = await backend.listDrives(user.id);
       // Ignore the answer if someone else signed in meanwhile.
-      if (isCurrent(user.id)) set({ drives, drivesLoading: false });
+      if (isCurrent(user.id) && generation === userGeneration)
+        set({ drives, drivesLoading: false });
     } catch (error) {
-      if (isCurrent(user.id)) set({ drivesLoading: false, error: friendlyMessage(error) });
+      if (isCurrent(user.id) && generation === userGeneration)
+        set({ drivesLoading: false, error: friendlyMessage(error) });
     }
   };
 
   const saveUnsaved = async (): Promise<void> => {
     const { user, unsavedDrive } = get();
-    if (!user || !unsavedDrive) return;
+    if (!user || !unsavedDrive || get().saveState === 'saving') return;
+    if (pendingOwner && pendingOwner !== user.id) return;
+    pendingOwner = user.id;
+    const generation = userGeneration;
     set({ saveState: 'saving' });
     try {
-      const saved = await backend.addDrive(unsavedDrive);
-      if (!isCurrent(user.id)) return;
+      const saved = await backend.addDrive(unsavedDrive, user.id);
+      if (!isCurrent(user.id) || generation !== userGeneration) return;
       // Avoid a duplicate if the list reload already picked it up.
       const others = get().drives.filter((d) => d.id !== saved.id);
+      pendingOwner = null;
       set({ drives: [...others, saved], unsavedDrive: null, saveState: 'saved' });
     } catch {
-      if (isCurrent(user.id)) set({ saveState: 'failed' });
+      if (isCurrent(user.id) && generation === userGeneration) set({ saveState: 'failed' });
     }
   };
 
@@ -104,16 +118,31 @@ export function createAccount(backend: AccountBackend): Account {
       if (user) set({ user }); // same person, maybe a new name
       return;
     }
+    userGeneration++;
+    if (pendingOwner && pendingOwner !== user?.id) {
+      pendingOwner = null;
+      set({ unsavedDrive: null, saveState: 'idle' });
+    }
     if (!user) {
-      set({ status: 'signedOut', user: null, drives: [], saveState: 'idle' });
+      set({
+        status: 'signedOut',
+        user: null,
+        drives: [],
+        drivesLoading: false,
+        saveState: 'idle',
+        recovery: 'none',
+      });
       return;
     }
-    set({ status: 'signedIn', user, drives: [] });
+    set({ status: 'signedIn', user, drives: [], drivesLoading: false, recovery: 'none' });
     await saveUnsaved();
     await reloadDrives();
   };
 
-  backend.onUserChange((user) => void applyUser(user));
+  backend.onUserChange((user, recovery) => {
+    void applyUser(user);
+    if (recovery && user) set({ recovery: 'required', error: null, notice: null });
+  });
 
   /** Runs a form request: busy while it goes, a friendly error if it fails. */
   const attempt = async (work: () => Promise<void>): Promise<boolean> => {
@@ -176,7 +205,31 @@ export function createAccount(backend: AccountBackend): Account {
       });
     },
 
+    async updatePassword(password, confirmation) {
+      if (get().recovery !== 'required' || !get().user || get().busy) return false;
+      if (
+        invalid(
+          checkPassword(password),
+          password === confirmation ? null : 'Passwords do not match.',
+        )
+      ) {
+        return false;
+      }
+      const userId = get().user?.id;
+      return attempt(async () => {
+        await backend.updatePassword(password);
+        if (get().user?.id === userId && get().recovery === 'required') {
+          set({ recovery: 'complete' });
+        }
+      });
+    },
+
+    dismissRecovery() {
+      if (get().recovery === 'complete') set({ recovery: 'none' });
+    },
+
     async recordDrive(drive) {
+      pendingOwner = get().user?.id ?? null;
       set({ unsavedDrive: drive, saveState: 'idle' });
       await saveUnsaved();
     },

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { AccountBackend, AccountUser } from '../../../src/state/account/backend';
 import { createDemoBackend } from '../../../src/state/account/demoBackend';
 import type { NewDrive } from '../../../src/state/account/drives';
 import { createAccount } from '../../../src/state/account/store';
@@ -107,4 +108,93 @@ describe('account store', () => {
     expect(state().saveState).toBe('saved');
     expect(state().drives).toHaveLength(1);
   });
+});
+
+describe('password recovery', () => {
+  const user = { id: 'recovery-user', email: ME.email, name: ME.name };
+
+  function recoverySetup() {
+    let notify: (user: AccountUser | null, recovery?: boolean) => void = () => {};
+    const updatePassword = vi
+      .fn<(password: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const backend: AccountBackend = {
+      ...createDemoBackend(new MemoryStorage()),
+      kind: 'supabase',
+      getUser: async () => user,
+      onUserChange(listener) {
+        notify = listener;
+        return () => {};
+      },
+      listDrives: async () => [],
+      updatePassword,
+    };
+    const account = createAccount(backend);
+    return {
+      account,
+      updatePassword,
+      notify: (u: AccountUser | null, recovery?: boolean) => notify(u, recovery),
+      state: account.store.getState,
+    };
+  }
+
+  it('only permits password changes after a recovery event, and checks confirmation', async () => {
+    const { account, updatePassword, notify, state } = recoverySetup();
+    await account.start();
+    expect(await account.updatePassword('new password', 'new password')).toBe(false);
+    notify(user, true);
+    expect(state().recovery).toBe('required');
+    notify(user);
+    expect(state().recovery).toBe('required');
+    expect(await account.updatePassword('short', 'short')).toBe(false);
+    expect(await account.updatePassword('new password', 'different')).toBe(false);
+    expect(updatePassword).not.toHaveBeenCalled();
+    expect(await account.updatePassword('new password', 'new password')).toBe(true);
+    expect(updatePassword).toHaveBeenCalledWith('new password');
+    expect(state().recovery).toBe('complete');
+    account.dismissRecovery();
+    expect(state().recovery).toBe('none');
+  });
+
+  it('keeps the recovery form open on failure and clears it on sign-out', async () => {
+    const { account, updatePassword, notify, state } = recoverySetup();
+    await account.start();
+    notify(user, true);
+    updatePassword.mockRejectedValueOnce(new Error('network'));
+    expect(await account.updatePassword('new password', 'new password')).toBe(false);
+    expect(state().error).toBeTruthy();
+    expect(state().recovery).toBe('required');
+    notify(null);
+    expect(state().recovery).toBe('none');
+  });
+});
+
+describe('account switching', () => {
+  it('does not transfer a failed drive to a different user', async () => {
+    const storage = new MemoryStorage();
+    const { account, state } = setup(storage);
+    await account.start();
+    await account.signUp(ME);
+    const realSet = storage.setItem.bind(storage);
+    storage.setItem = () => {
+      throw new Error('full');
+    };
+    await account.recordDrive(DRIVE);
+    expect(state().saveState).toBe('failed');
+    storage.setItem = realSet;
+    await account.signOut();
+    await account.signUp({ name: 'Alex', email: 'alex@example.com', password: 'another one' });
+    expect(state().drives).toEqual([]);
+    expect(state().unsavedDrive).toBeNull();
+  });
+});
+
+it('rejects a stale account id at the backend boundary', async () => {
+  const backend = createDemoBackend(new MemoryStorage());
+  const first = await backend.signUp(ME);
+  if (first.status !== 'signedIn') throw new Error('Expected sign-in');
+  await backend.signOut();
+  await backend.signUp({ name: 'Alex', email: 'alex@example.com', password: 'another one' });
+  await expect(backend.addDrive(DRIVE, first.user.id)).rejects.toThrow('account changed');
+  await expect(backend.listDrives(first.user.id)).rejects.toThrow('account changed');
 });

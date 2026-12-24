@@ -115,14 +115,20 @@ export function createDemoBackend(
       throw new AccountError('Demo accounts can’t reset passwords. Make a new demo account.');
     },
 
-    async listDrives() {
-      const data = read();
-      return data.drives[signedIn(data).id] ?? [];
+    async updatePassword() {
+      throw new AccountError('Demo accounts can’t reset passwords.');
     },
 
-    async addDrive(drive: NewDrive) {
+    async listDrives(userId) {
+      const data = read();
+      if (signedIn(data).id !== userId) throw new AccountError('Your account changed. Try again.');
+      return data.drives[userId] ?? [];
+    },
+
+    async addDrive(drive: NewDrive, userId) {
       const data = read();
       const user = signedIn(data);
+      if (user.id !== userId) throw new AccountError('Your account changed. Try again.');
       const record: DriveRecord = { ...drive, id: makeId() };
       const mine = [...(data.drives[user.id] ?? []), record];
       write({ ...data, drives: { ...data.drives, [user.id]: mine } });

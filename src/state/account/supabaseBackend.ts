@@ -43,9 +43,12 @@ export function createSupabaseBackend(url: string, anonKey: string): AccountBack
     },
 
     onUserChange(listener) {
-      const { data } = client.auth.onAuthStateChange((_event, session) => {
+      const { data } = client.auth.onAuthStateChange((event, session) => {
         // Supabase calls back inside its own lock; reacting later avoids a deadlock.
-        setTimeout(() => listener(session ? toUser(session.user) : null), 0);
+        setTimeout(
+          () => listener(session ? toUser(session.user) : null, event === 'PASSWORD_RECOVERY'),
+          0,
+        );
       });
       return () => data.subscription.unsubscribe();
     },
@@ -83,18 +86,28 @@ export function createSupabaseBackend(url: string, anonKey: string): AccountBack
       if (error) throw authError(error);
     },
 
-    async listDrives() {
+    async updatePassword(password) {
+      const { error } = await client.auth.updateUser({ password });
+      if (error) throw authError(error);
+    },
+
+    async listDrives(userId) {
       const { data, error } = await client
         .from('drives')
         .select(COLUMNS)
+        .eq('user_id', userId)
         .order('started_at', { ascending: false })
         .limit(MAX_DRIVES);
       if (error) throw new AccountError("Couldn't load your drives. Try again in a moment.");
       return (data as DriveRow[]).map(fromRow);
     },
 
-    async addDrive(drive) {
-      const { data, error } = await client.from('drives').insert(toRow(drive)).select(COLUMNS);
+    async addDrive(drive, userId) {
+      // RLS rejects this insert if the actual authenticated user has changed.
+      const { data, error } = await client
+        .from('drives')
+        .insert({ ...toRow(drive), user_id: userId })
+        .select(COLUMNS);
       const row = (data as DriveRow[] | null)?.[0];
       if (error || !row) throw new AccountError("Couldn't save this drive.");
       return fromRow(row);

@@ -10,6 +10,17 @@ The labels used below:
 - **Untested**: the code exists but hasn't been run in this situation.
 - **Planned**: not built.
 
+## Update — 24 December 2026
+
+- Multi-account isolation was checked manually.
+- Password recovery now handles the Supabase recovery event and provides a new-password
+  and confirmation form, with validation and cancellation. Store tests cover success,
+  failure and account switching. The live recovery email round-trip still needs testing.
+- Drive reads and writes now carry the expected user ID. Failed saves are discarded
+  on account switching rather than carried into another account.
+- The historical notes below reflect the earlier 6 December handoff; where they conflict,
+  use this update.
+
 ## 1. Vision and intended functionality
 
 From [docs/PLAN.md](docs/PLAN.md) (written 13 Nov 2026):

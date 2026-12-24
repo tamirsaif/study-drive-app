@@ -28,14 +28,15 @@ export interface AccountBackend {
   /** The user signed in when the page loaded, if any. */
   getUser(): Promise<AccountUser | null>;
   /** Called when someone signs in or out (also from another tab). Returns an unsubscribe. */
-  onUserChange(listener: (user: AccountUser | null) => void): () => void;
+  onUserChange(listener: (user: AccountUser | null, recovery?: boolean) => void): () => void;
   signUp(input: SignUpInput): Promise<SignUpResult>;
   signIn(email: string, password: string): Promise<AccountUser>;
   signOut(): Promise<void>;
   sendPasswordReset(email: string): Promise<void>;
-  /** The signed-in user's drives, in any order. */
-  listDrives(): Promise<DriveRecord[]>;
-  addDrive(drive: NewDrive): Promise<DriveRecord>;
+  updatePassword(password: string): Promise<void>;
+  /** Pass the expected account so a session change can't read or write another person's drives. */
+  listDrives(userId: string): Promise<DriveRecord[]>;
+  addDrive(drive: NewDrive, userId: string): Promise<DriveRecord>;
 }
 
 /** An error whose message is fine to show the user as-is. */
