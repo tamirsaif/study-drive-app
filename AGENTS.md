@@ -29,7 +29,7 @@ Keep explanations concise and code readable.
 | Lint / format            | ESLint 10 (typescript-eslint, react-hooks, react-refresh) + Prettier 3 |
 | Dev fps meter            | stats.js                                                               |
 | Asset tooling (dev only) | `@gltf-transform/*` for the street lab's assets                        |
-| Hosting                  | Vercel, auto-deploys from `main` on GitHub (static site, `dist/`)      |
+| Hosting                  | Vercel (static site, `dist/`)                                          |
 | CI                       | GitHub Actions (`.github/workflows/ci.yml`)                            |
 | Node                     | 22 or newer (`.nvmrc` = 22)                                            |
 
@@ -164,15 +164,10 @@ React screens read `session.store` and call session actions.
   `service_role` key in this app.
 - Never create external accounts (Supabase, Vercel, analytics) yourself. Ask the owner.
 
-### Working with the owner
+### Contributing
 
-- **Commit or push only when asked.**
-- Work one feature or phase at a time. Propose a short plan in plain language before
-  large changes, and wait for their choice when there's a real decision to make.
-- Report honestly: say what you checked in the browser, what you only tested, and what
-  you didn't verify.
-- Use the conventions you see: commit messages are a short summary line, then a
-  bulleted body in plain English.
+- Keep changes focused and document verification and remaining gaps.
+- Commit, push or deploy only with explicit approval.
 
 ## Things that are easy to get wrong
 

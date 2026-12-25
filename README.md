@@ -63,3 +63,9 @@ The app can run locally without credentials or an external database. In developm
 To enable cloud accounts for a project you own, apply [the schema](supabase/schema.sql) in that project's SQL Editor, copy [.env.example](.env.example) to `.env.local`, and supply the project URL and public anon key. Set the same two variables in the deployment environment. Keep `.env.local` out of Git and use only the public anon key in the browser.
 
 Vite builds the static site into `dist/` for deployment on Vercel.
+
+## Third-party credits
+
+The optional street lab (`/?lab=street`) uses the unmodified [Basis Universal v1.50.0 transcoder](https://github.com/BinomialLLC/basis_universal/tree/v1_50_0/webgl/transcoder/build) supplied by Three.js r187. The [credits](public/lab/street/basis/THIRD-PARTY.txt), [Apache 2.0 license](public/lab/street/basis/LICENSE.txt) and [Zstandard BSD license](public/lab/street/basis/ZSTD-LICENSE.txt) ship alongside the decoder.
+
+The lab uses [Poly Haven](https://polyhaven.com/license) assets under CC0. The night sky is Modern Buildings Night. The surface textures are Asphalt 02, Concrete Pavement and Concrete Panels. The [asset script](scripts/lab/fetchStreetAssets.ts) lists the source files. Building and street furniture geometry comes from [procedural shapes](src/lab/street/shapes.ts).
