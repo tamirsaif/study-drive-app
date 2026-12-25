@@ -5,46 +5,102 @@ import { MIN_SAVED_SECONDS, type Session } from '../state/session';
 import { openPanel } from './account/panel';
 import { RouteMap } from './RouteMap';
 
-/**
- * What you did on this drive: time studied, distance and the route, and whether it
- * was saved to your account.
- */
+/** A trip report with the actual route and the time studied. */
 export function TripComplete({ session, account }: { session: Session; account: Account | null }) {
   const summary = useStore(session.store, (s) => s.summary);
   if (!summary) return null;
-
-  return (
-    <div className="screen complete">
-      <div className="card">
-        <h1>{summary.completed ? 'Trip complete' : 'Trip ended early'}</h1>
-        <p className="lead">
-          {summary.completed ? 'Parked right on time. Nice work.' : 'Every minute counts.'}
-        </p>
-        <div className="stats">
-          <Stat label="Studied" value={formatDuration(summary.studiedSeconds)} />
-          <Stat label="Driven" value={formatKm(summary.distanceMeters)} />
-        </div>
-        <RouteMap city={session.city} path={summary.path} />
-        {account && summary.studiedSeconds >= MIN_SAVED_SECONDS && <SaveStatus account={account} />}
-        <div className="actions">
-          <button type="button" className="start" onClick={() => session.backToSetup()}>
-            New trip
-          </button>
-          <button type="button" className="secondary" onClick={() => session.startBreak()}>
-            5-minute break
-          </button>
-        </div>
-      </div>
-    </div>
+  const settings = summary.settings;
+  const percent = Math.min(
+    100,
+    Math.round((summary.studiedSeconds / (summary.plannedMinutes * 60)) * 100),
   );
-}
+  const onTime = summary.arrivalError !== null && Math.abs(summary.arrivalError) <= 2;
+  const cityName = session.city.scenery ? 'Bayside' : 'City route';
+  const routeName = { normal: 'Mixed', avoidHighways: 'City only', preferHighways: 'Highway' }[
+    settings.preference
+  ];
 
-function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="stat">
-      <div className="stat-label">{label}</div>
-      <div className="stat-value">{value}</div>
-    </div>
+    <main className="screen complete">
+      <article className="trip-report">
+        <header className="trip-report-header">
+          <div>
+            <p className="report-brand">Study Drive</p>
+            <h1>{summary.completed ? 'Trip complete' : 'Trip ended early'}</h1>
+            <p className="lead">
+              {summary.completed ? 'Your study session is finished.' : 'Every minute counts.'}
+            </p>
+          </div>
+          <span className={`report-status ${summary.completed ? 'is-complete' : ''}`}>
+            <span aria-hidden="true" />{' '}
+            {onTime ? 'Parked on time' : summary.completed ? 'Session complete' : 'Ended early'}
+          </span>
+        </header>
+
+        <div className="trip-report-grid">
+          <div className="trip-report-details">
+            <div className="report-focus report-panel">
+              <h2>Focused study time</h2>
+              <div className="report-focus-value">{formatDuration(summary.studiedSeconds)}</div>
+              <div className="report-progress-label">
+                <span>of {formatDuration(summary.plannedMinutes * 60)} planned</span>
+                <strong>{percent}%</strong>
+              </div>
+              <div
+                className="report-progress"
+                role="progressbar"
+                aria-label="Study session completion"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <span style={{ width: `${percent}%` }} />
+              </div>
+            </div>
+            <div className="report-panel report-distance">
+              <h2>Distance driven</h2>
+              <strong>{formatKm(summary.distanceMeters)}</strong>
+              <span>{cityName}</span>
+            </div>
+            <div className="report-panel report-conditions">
+              <h2>Drive settings</h2>
+              <dl>
+                <div>
+                  <dt>Time</dt>
+                  <dd>{settings.timeOfDay}</dd>
+                </div>
+                <div>
+                  <dt>Weather</dt>
+                  <dd>{settings.weather}</dd>
+                </div>
+                <div>
+                  <dt>Route</dt>
+                  <dd>{routeName}</dd>
+                </div>
+              </dl>
+            </div>
+            {account && summary.studiedSeconds >= MIN_SAVED_SECONDS && (
+              <SaveStatus account={account} />
+            )}
+            <div className="report-actions">
+              <button type="button" className="secondary" onClick={() => session.startBreak()}>
+                5-minute break
+              </button>
+              <button type="button" className="start" onClick={() => session.backToSetup()}>
+                New trip <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
+          <section className="report-panel report-map-panel">
+            <header className="report-map-heading">
+              <h2>Your route</h2>
+              <span>{cityName}</span>
+            </header>
+            <RouteMap city={session.city} path={summary.path} />
+          </section>
+        </div>
+      </article>
+    </main>
   );
 }
 
@@ -72,7 +128,7 @@ function SaveStatus({ account }: { account: Account }) {
     );
   }
   return (
-    <p className="save-status">
+    <p className="save-status" role="status">
       {saveState === 'saved' ? '✓ Saved to your account. ' : 'Saving… '}
       <button type="button" className="link" onClick={() => openPanel('dashboard')}>
         See your dashboard

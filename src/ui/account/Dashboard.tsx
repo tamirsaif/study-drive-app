@@ -65,106 +65,246 @@ export function Dashboard({ account, session }: { account: Account; session: Ses
 
   return (
     <Modal onClose={close} label="My dashboard" wide>
-      <h1>Hi, {user.name}</h1>
-      <p className="lead">
-        {stats.streak.current > 0
-          ? `${stats.streak.current}-day streak${stats.streak.studiedToday ? '. Nice work today!' : '. Study today to keep it going.'}`
-          : 'Finish a drive of 5 minutes or more to start a streak.'}
-      </p>
-      {error && <p className="form-error">{error}</p>}
-
-      <div className="stats dash-stats">
-        <Stat label="Today" value={formatDuration(stats.today.seconds)} />
-        <Stat label="This week" value={formatDuration(stats.week.seconds)} />
-        <Stat label="All time" value={formatDuration(stats.all.seconds)} />
-        <Stat
-          label="Streak"
-          value={`${stats.streak.current} ${stats.streak.current === 1 ? 'day' : 'days'}`}
-          note={`Best ${stats.streak.best}`}
-        />
-      </div>
-
-      <h2>Last 7 days</h2>
-      <WeekBars days={stats.days} />
-
-      {stats.fav && (
-        <>
-          <h2>Your usual drive</h2>
-          <FavouriteRow
-            fav={stats.fav}
-            onUse={() => {
-              const { minutes, timeOfDay, weather, traffic, route } = stats.fav as Favourites;
-              session.updateSettings({ minutes, timeOfDay, weather, traffic, preference: route });
-              close();
-            }}
+      <div className="study-dashboard">
+        <header className="dashboard-heading">
+          <div>
+            <h1>Study dashboard</h1>
+            <p className="lead">Welcome back, {user.name}.</p>
+          </div>
+          <span className="dashboard-period">
+            {new Date(now).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+          </span>
+        </header>
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dashboard-metrics">
+          <Stat
+            label="Today"
+            value={formatDuration(stats.today.seconds)}
+            note={driveCount(stats.today.drives)}
           />
-        </>
-      )}
+          <Stat
+            label="This week"
+            value={formatDuration(stats.week.seconds)}
+            note={driveCount(stats.week.drives)}
+          />
+          <Stat
+            label="All time"
+            value={formatDuration(stats.all.seconds)}
+            note={driveCount(stats.all.drives)}
+          />
+          <Stat
+            label="Current streak"
+            value={`${stats.streak.current} ${stats.streak.current === 1 ? 'day' : 'days'}`}
+            note={`Best: ${stats.streak.best} ${stats.streak.best === 1 ? 'day' : 'days'}`}
+            highlight
+          />
+        </div>
 
-      <h2>Past drives</h2>
-      {drivesLoading && drives.length === 0 ? (
-        <p className="muted">Loading your drives…</p>
-      ) : stats.recent.length === 0 ? (
-        <p className="muted">No drives yet. Your first one will show up here.</p>
-      ) : (
-        <ul className="drive-list">
-          {stats.recent.map((d) => (
-            <DriveRow key={d.id} drive={d} />
-          ))}
-        </ul>
-      )}
-      <p className="muted small">
-        {stats.all.drives} {stats.all.drives === 1 ? 'drive' : 'drives'} ·{' '}
-        {formatKm(stats.all.km * 1000)} in all
-      </p>
+        <div className="dashboard-insights">
+          <section className="report-panel dashboard-activity">
+            <header className="dashboard-section-heading">
+              <div>
+                <h2>Study activity</h2>
+                <p>Last 7 days</p>
+              </div>
+              <strong>{formatDuration(stats.days.reduce((sum, d) => sum + d.seconds, 0))}</strong>
+            </header>
+            <WeekBars days={stats.days} />
+          </section>
+          <section className="report-panel dashboard-usual">
+            <header className="dashboard-section-heading">
+              <h2>Your usual drive</h2>
+            </header>
+            {stats.fav ? (
+              <FavouriteRow
+                fav={stats.fav}
+                onUse={() => {
+                  const { minutes, timeOfDay, weather, traffic, route } = stats.fav as Favourites;
+                  session.updateSettings({
+                    minutes,
+                    timeOfDay,
+                    weather,
+                    traffic,
+                    preference: route,
+                  });
+                  close();
+                }}
+              />
+            ) : (
+              <p className="dashboard-empty-copy">
+                Complete a study drive to see your most-used settings here.
+              </p>
+            )}
+          </section>
+        </div>
+
+        <section className="report-panel dashboard-history">
+          <header className="dashboard-section-heading">
+            <div>
+              <h2>Past drives</h2>
+              <p>
+                {driveCount(stats.all.drives)} · {formatKm(stats.all.km * 1000)} total
+              </p>
+            </div>
+            {stats.all.drives > SHOWN_DRIVES && (
+              <span className="dashboard-period">Latest {SHOWN_DRIVES}</span>
+            )}
+          </header>
+          {drivesLoading && drives.length === 0 ? (
+            <p className="dashboard-empty-copy" role="status">
+              Loading your drives…
+            </p>
+          ) : stats.recent.length === 0 ? (
+            <div className="dashboard-empty">
+              <strong>No drives yet</strong>
+              <p>Your completed study sessions will appear here.</p>
+              <button type="button" className="secondary small-button" onClick={close}>
+                Back to Study Drive
+              </button>
+            </div>
+          ) : (
+            <div className="drive-table-wrap">
+              <table className="drive-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Session</th>
+                    <th scope="col">Study time</th>
+                    <th scope="col">Distance</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stats.recent.map((d) => (
+                    <DriveRow key={d.id} drive={d} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+        <p className="dashboard-streak-note">
+          {stats.streak.studiedToday
+            ? 'Today counts toward your streak.'
+            : 'Study for at least 5 minutes in a day to keep your streak going.'}
+        </p>
+      </div>
     </Modal>
   );
 }
 
-function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
+function driveCount(n: number): string {
+  return `${n} ${n === 1 ? 'drive' : 'drives'}`;
+}
+
+function Stat({
+  label,
+  value,
+  note,
+  highlight = false,
+}: {
+  label: string;
+  value: string;
+  note: string;
+  highlight?: boolean;
+}) {
   return (
-    <div className="stat">
-      <div className="stat-label">{label}</div>
-      <div className="stat-value">{value}</div>
-      {note && <div className="stat-note">{note}</div>}
+    <div className={`report-panel dashboard-metric${highlight ? ' metric-highlight' : ''}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{note}</small>
     </div>
   );
 }
 
-/** One bar per day; heights are relative to the busiest day (at least an hour). */
+/** Chart ticks stay in minutes/hours and the vertical scale reflects the actual data. */
 function WeekBars({ days }: { days: Array<{ day: number; seconds: number }> }) {
-  const top = Math.max(3600, ...days.map((d) => d.seconds));
+  const max = Math.max(3600, ...days.map((d) => d.seconds));
+  const step = Math.ceil(max / 4 / 900) * 900;
+  const top = step * 4;
+  const ticks = [top, top - step, top - step * 2, step, 0];
   return (
-    <div className="week-bars">
-      {days.map(({ day, seconds }) => {
-        const name = new Date(day).toLocaleDateString(undefined, { weekday: 'short' });
-        const minutes = Math.round(seconds / 60);
-        return (
-          <div className="week-bar" key={day} title={`${name}: ${formatDuration(seconds)}`}>
-            <span className="week-bar-value">{minutes > 0 ? `${minutes}m` : ''}</span>
-            <span className="week-bar-track">
-              <span className="week-bar-fill" style={{ height: `${(seconds / top) * 100}%` }} />
-            </span>
-            <span className="week-bar-day">{name}</span>
+    <div
+      className="study-chart"
+      role="group"
+      aria-label="Study time for each of the last seven days"
+    >
+      <div className="chart-axis" aria-hidden="true">
+        {ticks.map((tick) => (
+          <span key={tick}>
+            {tick === 0 ? '0' : tick % 3600 === 0 ? `${tick / 3600}h` : `${tick / 60}m`}
+          </span>
+        ))}
+      </div>
+      <div className="chart-main">
+        <div className="chart-plot">
+          <div className="chart-gridlines" aria-hidden="true">
+            {ticks.map((tick) => (
+              <i key={tick} />
+            ))}
           </div>
-        );
-      })}
+          {days.map(({ day, seconds }, i) => {
+            const name = new Date(day).toLocaleDateString(undefined, { weekday: 'short' });
+            return (
+              <div
+                className="chart-column"
+                key={day}
+                title={`${name}: ${formatDuration(seconds)}`}
+                role="img"
+                aria-label={`${name}: ${formatDuration(seconds)}`}
+              >
+                <div
+                  className={`chart-bar${i === days.length - 1 ? ' chart-today' : ''}`}
+                  style={{
+                    height: `${(seconds / top) * 100}%`,
+                    minHeight: seconds > 0 ? '2px' : 0,
+                  }}
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div className="chart-labels">
+          {days.map(({ day }, i) => (
+            <span className={i === days.length - 1 ? 'chart-today-label' : ''} key={day}>
+              {new Date(day).toLocaleDateString(undefined, { weekday: 'short' })}
+            </span>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
 
 function FavouriteRow({ fav, onUse }: { fav: Favourites; onUse: () => void }) {
   return (
-    <div className="favourite">
-      <span>
-        {formatDuration(fav.minutes * 60)} · {TIME_NAMES[fav.timeOfDay]} ·{' '}
-        {WEATHER_NAMES[fav.weather]} · {TRAFFIC_NAMES[fav.traffic]} traffic ·{' '}
-        {ROUTE_NAMES[fav.route]}
-      </span>
-      <button type="button" className="secondary small-button" onClick={onUse}>
-        Use these
+    <>
+      <strong className="usual-duration">{formatDuration(fav.minutes * 60)}</strong>
+      <dl className="usual-settings">
+        <div>
+          <dt>Time of day</dt>
+          <dd>{TIME_NAMES[fav.timeOfDay]}</dd>
+        </div>
+        <div>
+          <dt>Weather</dt>
+          <dd>{WEATHER_NAMES[fav.weather]}</dd>
+        </div>
+        <div>
+          <dt>Traffic</dt>
+          <dd>{TRAFFIC_NAMES[fav.traffic]}</dd>
+        </div>
+        <div>
+          <dt>Route</dt>
+          <dd>{ROUTE_NAMES[fav.route]}</dd>
+        </div>
+      </dl>
+      <button type="button" className="secondary small-button usual-action" onClick={onUse}>
+        Use these settings <span aria-hidden="true">→</span>
       </button>
-    </div>
+    </>
   );
 }
 
@@ -177,15 +317,19 @@ function DriveRow({ drive }: { drive: DriveRecord }) {
     minute: '2-digit',
   });
   return (
-    <li className="drive-row">
-      <span className="drive-when">{when}</span>
-      <span>
-        {formatDuration(drive.studiedSeconds)} · {formatKm(drive.distanceKm * 1000)} ·{' '}
-        {CITY_NAMES[drive.city] ?? drive.city}
-      </span>
-      <span className={drive.completed ? 'drive-done' : 'drive-early'}>
-        {drive.completed ? 'Parked on time' : 'Ended early'}
-      </span>
-    </li>
+    <tr>
+      <td>
+        <strong>{CITY_NAMES[drive.city] ?? drive.city}</strong>
+        <small>{when}</small>
+      </td>
+      <td>{formatDuration(drive.studiedSeconds)}</td>
+      <td>{formatKm(drive.distanceKm * 1000)}</td>
+      <td>
+        <span className={`drive-status ${drive.completed ? 'drive-done' : 'drive-early'}`}>
+          <i aria-hidden="true" />
+          {drive.completed ? 'Completed' : 'Ended early'}
+        </span>
+      </td>
+    </tr>
   );
 }

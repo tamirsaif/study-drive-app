@@ -33,6 +33,8 @@ export type Screen = 'setup' | 'driving' | 'complete' | 'break';
 
 export interface TripSummary {
   plannedMinutes: number;
+  /** Settings at the start of this trip, not the settings of the next trip. */
+  settings: Pick<Settings, 'timeOfDay' | 'weather' | 'traffic' | 'preference'>;
   studiedSeconds: number;
   distanceMeters: number;
   completed: boolean;
@@ -129,6 +131,7 @@ export function createSession(deps: SessionDeps): Session {
   // back to another city and your own choice is still there.
   const fixed = deps.fixedSettings ?? {};
   const inEffect = (settings: Settings): Settings => ({ ...settings, ...fixed });
+  let tripSettings = inEffect(save.settings);
 
   const store = createStore<SessionState>()(() => ({
     screen: 'setup',
@@ -152,7 +155,9 @@ export function createSession(deps: SessionDeps): Session {
     const t = tripTime();
     trip.advanceTo(t);
     const studied = completed ? trip.duration : Math.min(t, trip.duration);
+    const { timeOfDay, weather, traffic, preference } = tripSettings;
     const summary: TripSummary = {
+      settings: { timeOfDay, weather, traffic, preference },
       plannedMinutes: trip.duration / 60,
       studiedSeconds: studied,
       distanceMeters: trip.distance,
@@ -164,7 +169,6 @@ export function createSession(deps: SessionDeps): Session {
     trip = null;
     store.setState({ screen: 'complete', paused: false, timeLeft: 0, summary });
     if (studied >= MIN_SAVED_SECONDS) {
-      const { traffic, weather, timeOfDay, preference } = inEffect(save.settings);
       deps.onTripFinished?.({
         startedAt: tripStartedAt,
         plannedMinutes: summary.plannedMinutes,
@@ -194,7 +198,8 @@ export function createSession(deps: SessionDeps): Session {
     },
 
     startTrip() {
-      const { minutes, preference, traffic, timeOfDay, weather } = inEffect(save.settings);
+      tripSettings = inEffect(save.settings);
+      const { minutes, preference, traffic, timeOfDay, weather } = tripSettings;
       tripStartedAt = deps.wallClock();
       trip = new Trip({
         city: deps.city,

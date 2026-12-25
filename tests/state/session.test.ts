@@ -166,6 +166,25 @@ describe('session', () => {
     expect(state.summary?.studiedSeconds).toBeCloseTo(90, 5);
   });
 
+  it('reports the settings from the finished drive even if the next settings change', () => {
+    const onTripFinished = vi.fn();
+    const { clock, session } = setup(5, onTripFinished);
+    session.updateSettings({ timeOfDay: 'night', weather: 'rain', preference: 'avoidHighways' });
+    session.startTrip();
+    session.updateSettings({ weather: 'clear' });
+    run(clock, session, 61);
+    session.endTrip();
+    session.updateSettings({ timeOfDay: 'morning', preference: 'normal' });
+    expect(session.store.getState().summary?.settings).toMatchObject({
+      timeOfDay: 'night',
+      weather: 'rain',
+      preference: 'avoidHighways',
+    });
+    expect(onTripFinished).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ timeOfDay: 'night', weather: 'rain', route: 'avoidHighways' }),
+    );
+  });
+
   it('runs a five-minute break, then returns to setup', () => {
     const { clock, session } = setup(5);
     session.startBreak();
